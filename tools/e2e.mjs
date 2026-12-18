@@ -521,6 +521,28 @@ check('reopening the saved canvas restores it as an editable canvas', cvBack.n =
 await win.screenshot({ path: path.join(out, '15-canvas-reopened.png') });
 await app.close();
 
+// ---------------------------------------------------------------- backups of older files survive the clean-up
+{
+  const dir = path.join(userData, 'Backups');
+  fs.mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(dir, `filler-${i}.pdf`), 'x');
+  const old = path.join(work, 'old-report.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), old);
+  const longAgo = new Date('2020-01-01T00:00:00Z');
+  fs.utimesSync(old, longAgo, longAgo);
+  ({ app, win, errors } = await launch(old));
+  await win.keyboard.press('p');
+  const ob = await pageBox(win, 1);
+  await stroke(win, [[ob.x + 100, ob.y + 100], [ob.x + 200, ob.y + 140]]);
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  await app.close();
+  const list = fs.readdirSync(dir);
+  const mine = list.find(f => f.startsWith('old-report (before'));
+  const fresh = mine && Date.now() - fs.statSync(path.join(dir, mine)).mtimeMs < 10 * 60 * 1000;
+  check('backup of an old file survives the clean-up of old backups', !!mine && fresh && list.length === 60, `${list.length} backups, new one ${mine ?? 'missing'}`);
+}
+
 // ---------------------------------------------------------------- other readers: Microsoft Edge
 const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] });
 const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
