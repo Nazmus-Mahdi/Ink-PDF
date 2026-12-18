@@ -521,6 +521,19 @@ check('reopening the saved canvas restores it as an editable canvas', cvBack.n =
 await win.screenshot({ path: path.join(out, '15-canvas-reopened.png') });
 await app.close();
 
+// ---------------------------------------------------------------- a file that fails to open stays out of Recent
+{
+  const broken = path.join(work, 'not-really.pdf');
+  fs.writeFileSync(broken, 'This is a text file with a .pdf name.');
+  ({ app, win, errors } = await launchBlank(broken));
+  await win.locator('dialog', { hasText: 'Can’t open this file' }).waitFor({ timeout: 10000 });
+  await win.locator('dialog button:has-text("OK")').click();
+  const recent = await win.evaluate(() => window.ink.recent());
+  await app.close();
+  const names = recent.map(r => r.name);
+  check('a file that fails to open is not added to Recent', !names.includes('not-really.pdf') && names.length > 0, names.join(', '));
+}
+
 // ---------------------------------------------------------------- other readers: Microsoft Edge
 const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] });
 const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
