@@ -29,6 +29,7 @@
     "dev": "node tools/build.mjs --dev && electron .",
     "typecheck": "tsc -p .",
     "test": "node tools/e2e.mjs",
+    "test:unit": "node tools/unit.mjs",
     "dist": "node tools/build.mjs && electron-builder --win nsis"
   },
   "build": {

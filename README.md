@@ -99,6 +99,7 @@ npm start
 |---|---|
 | `npm run typecheck` | TypeScript check |
 | `npm test` | End-to-end test of the real app (59 checks; it borrows the clipboard and restores your text) |
+| `npm run test:unit` | Quick checks of safe saving (no app window) |
 | `npm run dist` | Builds `release\Ink-PDF-Setup-<version>.exe` |
 | `node tools/make-icons.mjs` | Rebuilds `build\icon.png` and `build\icon.ico` |
 | `node tools/check-dpi.mjs <file.pdf>` | Shows the resolution of saved image stamps |

@@ -10,12 +10,13 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 | `npm run typecheck` | Must be clean before finishing |
 | `npm run build` | esbuild bundle to `dist/` |
 | `npm test` | Real-app end-to-end test (`tools/e2e.mjs`, 59 checks). Run after every change |
+| `npm run test:unit` | Fast checks of `src/main/fileio.ts` (atomic save) |
 | `npm run dist` | NSIS installer to `release/` |
 | `node tools/check-dpi.mjs <file.pdf>` | Prints resolution of saved image stamps |
 
 ## Layout
 
-- `src/main/main.ts` — window, `app://bundle/` protocol, file IO (atomic save + one backup per file per session), recent files, print, single instance. `preload.ts` exposes `window.ink`.
+- `src/main/main.ts` — window, `app://bundle/` protocol, file IO (one backup per file per session), recent files, print, single instance. `fileio.ts` — atomic save: temp file + rename, retried while Windows holds the file; never overwrites in place. `preload.ts` exposes `window.ink`.
 - `src/renderer/app.ts` — shell UI, menus, shortcuts, open/save flow.
 - `src/renderer/pdf/viewer.ts` — wraps pdf.js `PDFViewer`. `pdfio.ts` — reads/writes our annotations with @cantoo/pdf-lib.
 - `src/renderer/canvas/` — one Fabric canvas per page (`layer.ts`), coordinator with undo (`annotations.ts`), tools in `tools/`. `canvasView.ts` is the infinite-canvas camera; in canvas mode `Annotations` drives a single layer (index 0) from it instead of pdf.js pages.
