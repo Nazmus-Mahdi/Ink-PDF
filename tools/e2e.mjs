@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(root, 'test-output');
@@ -25,7 +26,7 @@ const check = (name, ok, detail = '') => {
 
 async function launch(file) {
   const app = await electron.launch({
-    executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    executablePath: createRequire(import.meta.url)('electron'),
     args: [path.join(root, 'dist', 'main.js'), file],
     env: { ...process.env, INK_PDF_USER_DATA: userData },
   });
@@ -437,7 +438,7 @@ await app.close();
 // ---------------------------------------------------------------- new PDF: pages and infinite canvas
 async function launchBlank(file) {
   const a = await electron.launch({
-    executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    executablePath: createRequire(import.meta.url)('electron'),
     args: [path.join(root, 'dist', 'main.js'), ...(file ? [file] : [])],
     env: { ...process.env, INK_PDF_USER_DATA: userData },
   });
@@ -522,18 +523,21 @@ await win.screenshot({ path: path.join(out, '15-canvas-reopened.png') });
 await app.close();
 
 // ---------------------------------------------------------------- other readers: Microsoft Edge
-const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] });
-const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
-await page.goto('file:///' + five.replace(/\\/g, '/'));
-await page.waitForTimeout(3500);
-await page.screenshot({ path: path.join(out, '10-saved-file-in-edge.png') });
-await page.goto('file:///' + mixed.replace(/\\/g, '/'));
-await page.waitForTimeout(3000);
-await page.screenshot({ path: path.join(out, '11-mixed-in-edge.png') });
-await page.goto('file:///' + canvasFile.replace(/\\/g, '/'));
-await page.waitForTimeout(3000);
-await page.screenshot({ path: path.join(out, '16-canvas-in-edge.png') });
-await browser.close();
+// Screenshots only (no checks): skipped where Edge is not installed, e.g. on Linux.
+const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] }).catch(() => null);
+if (browser) {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+  await page.goto('file:///' + five.replace(/\\/g, '/'));
+  await page.waitForTimeout(3500);
+  await page.screenshot({ path: path.join(out, '10-saved-file-in-edge.png') });
+  await page.goto('file:///' + mixed.replace(/\\/g, '/'));
+  await page.waitForTimeout(3000);
+  await page.screenshot({ path: path.join(out, '11-mixed-in-edge.png') });
+  await page.goto('file:///' + canvasFile.replace(/\\/g, '/'));
+  await page.waitForTimeout(3000);
+  await page.screenshot({ path: path.join(out, '16-canvas-in-edge.png') });
+  await browser.close();
+} else console.log('SKIP  Edge screenshots (Microsoft Edge not found)');
 
 fs.writeFileSync(path.join(out, 'e2e-results.json'), JSON.stringify(results, null, 1));
 fs.copyFileSync(five, path.join(out, 'saved-five-pages.pdf'));

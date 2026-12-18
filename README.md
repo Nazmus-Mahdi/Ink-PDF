@@ -104,3 +104,5 @@ npm start
 | `node tools/check-dpi.mjs <file.pdf>` | Shows the resolution of saved image stamps |
 
 Test screenshots and saved sample files go to `test-output\`.
+
+The tests also run on Linux under a virtual display (`xvfb-run -a npm test`); the Microsoft Edge screenshots are skipped there. GitHub runs typecheck, build and all tests on Windows for every pull request (`.github/workflows/test.yml`).
