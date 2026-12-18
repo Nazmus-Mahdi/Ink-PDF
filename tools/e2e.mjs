@@ -1,7 +1,7 @@
 // End-to-end test of the real app with real mouse and keyboard input.
 // Works on temporary copies of the test PDFs; never touches the originals.
 import { _electron as electron, chromium } from 'playwright-core';
-import { PDFDocument, PDFName, PDFDict, PDFRawStream, decodePDFRawStream } from '@cantoo/pdf-lib';
+import { PDFDocument, PDFName, PDFDict, PDFArray, PDFRef, PDFStream, PDFRawStream, decodePDFRawStream } from '@cantoo/pdf-lib';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,6 +38,26 @@ async function launch(file) {
   await win.waitForTimeout(600);
   return { app, win, errors };
 }
+
+/** Objects in a saved file that nothing points to: hidden data that only makes the file bigger. */
+async function leftovers(file) {
+  const ctx = (await PDFDocument.load(fs.readFileSync(file), { updateMetadata: false })).context;
+  const seen = new Set();
+  const stack = [ctx.trailerInfo.Root, ctx.trailerInfo.Info, ctx.trailerInfo.Encrypt].filter(Boolean);
+  while (stack.length) {
+    const o = stack.pop();
+    if (o instanceof PDFRef) {
+      if (seen.has(o.tag)) continue;
+      seen.add(o.tag);
+      const t = ctx.lookup(o);
+      if (t) stack.push(t);
+    } else if (o instanceof PDFDict) for (const [, v] of o.entries()) stack.push(v);
+    else if (o instanceof PDFArray) for (let i = 0; i < o.size(); i++) stack.push(o.get(i));
+    else if (o instanceof PDFStream) stack.push(o.dict);
+  }
+  return ctx.enumerateIndirectObjects().filter(([ref]) => !seen.has(ref.tag)).length;
+}
+const savedToast = win => win.waitForFunction(() => /Saved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 15000 });
 
 const counts = win => win.evaluate(() => Object.fromEntries([...window.__app.ann.snapshot()].map(([k, v]) => [k, v.length])));
 const kinds = (win, page) => win.evaluate(p => (window.__app.ann.snapshot().get(p) ?? []).map(s => JSON.parse(s).kind), page);
@@ -355,6 +375,16 @@ await app.close();
 const saved2 = await PDFDocument.load(fs.readFileSync(five));
 const n2 = saved2.getPages().reduce((s, p) => s + (p.node.Annots()?.size() ?? 0), 0);
 check('saving again does not duplicate annotations', n2 === totalBefore + 1, `${n2} annotations`);
+const left2 = await leftovers(five);
+check('saving again leaves no hidden leftovers in the file', left2 === 0, `${left2} unused objects`);
+// Open and save once more without changes: the file must not grow.
+const sizeSaved2 = fs.statSync(five).size;
+({ app, win, errors } = await launch(five));
+await win.keyboard.press('Control+s');
+await savedToast(win);
+await app.close();
+const sizeSaved3 = fs.statSync(five).size;
+check('open and save again keeps the same file size', Math.abs(sizeSaved3 - sizeSaved2) < sizeSaved2 * 0.01, `${sizeSaved2} → ${sizeSaved3} bytes`);
 
 // ---------------------------------------------------------------- mixed page sizes, rotation, crop box
 ({ app, win, errors } = await launch(mixed));
@@ -432,7 +462,17 @@ await app.close();
 }
 ({ app, win, errors } = await launch(pagesFile));
 check('reopened file keeps annotations on the right pages', JSON.stringify(await counts(win)) === JSON.stringify({ 1: 1, 3: 1 }), JSON.stringify(await counts(win)));
+// Deleting a page must take its content out of the file too.
+await win.evaluate(() => window.__app.deletePage(6));
+await win.waitForFunction(() => window.__app.view.pageCount === 5, null, { timeout: 10000 });
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
 await app.close();
+{
+  const n = (await PDFDocument.load(fs.readFileSync(pagesFile))).getPageCount();
+  const left = await leftovers(pagesFile);
+  check('a deleted page leaves no hidden leftovers in the file', n === 5 && left === 0, `pages=${n}, ${left} unused objects`);
+}
 
 // ---------------------------------------------------------------- new PDF: pages and infinite canvas
 async function launchBlank(file) {

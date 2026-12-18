@@ -9,7 +9,7 @@
 // Every annotation written by this app carries a private /InkPDF key, and the catalog holds
 // /InkPDFData: the full editable objects. On open, those annotations are removed again and
 // the objects are restored as editable items. Annotations from other apps are never touched.
-import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, PDFString, type PDFPage } from '@cantoo/pdf-lib';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, PDFStream, PDFString, type PDFObject, type PDFPage } from '@cantoo/pdf-lib';
 import { Ellipse, FabricImage, Path, Rect, Textbox, Triangle, util, type FabricObject } from 'fabric';
 import { apply, invert, mul, type Mat } from '../canvas/layer';
 
@@ -79,6 +79,8 @@ export async function readInk(bytes: Uint8Array, password?: string): Promise<Ink
   const dataRef = doc.catalog.get(PDFName.of(DATA));
   if (dataRef instanceof PDFRef) doc.context.delete(dataRef);
   doc.catalog.delete(PDFName.of(DATA));
+  // The removed annotations' appearances and pictures would otherwise stay in the file.
+  dropUnreachable(doc);
   const base = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
   return { base, pages, found, canvas };
 }
@@ -97,6 +99,7 @@ export interface WriteInput {
 /** Returns the base document with the annotations added. */
 export async function writeInk({ base, pages, transforms, password, onProgress, meta }: WriteInput): Promise<Uint8Array> {
   const doc = await PDFDocument.load(base, { updateMetadata: false, ignoreEncryption: true, password } as any);
+  dropUnreachable(doc);
   const pdfPages = doc.getPages();
   const total = [...pages.values()].reduce((s, l) => s + l.length, 0);
   let done = 0;
@@ -120,6 +123,43 @@ export async function writeInk({ base, pages, transforms, password, onProgress, 
     doc.catalog.set(PDFName.of(DATA), doc.context.register(doc.context.flateStream(payload)));
   }
   return doc.save({ useObjectStreams: false, updateFieldAppearances: false });
+}
+
+/**
+ * Deletes objects that nothing in the document points to, and returns how many.
+ * pdf-lib writes every object it holds, so without this, removed annotations (with their
+ * appearance streams and 600 dpi pictures) and removed pages stay in the file as hidden data,
+ * and the file grows with every open and save.
+ */
+export function dropUnreachable(doc: PDFDocument): number {
+  const ctx = doc.context;
+  const seen = new Set<string>();
+  const stack: PDFObject[] = [];
+  const t = ctx.trailerInfo;
+  for (const root of [t.Root, t.Info, t.Encrypt]) if (root) stack.push(root);
+  while (stack.length) {
+    const o = stack.pop()!;
+    if (o instanceof PDFRef) {
+      if (seen.has(o.tag)) continue;
+      seen.add(o.tag);
+      const target = ctx.lookup(o);
+      if (target) stack.push(target);
+    } else if (o instanceof PDFDict) {
+      for (const [, v] of o.entries()) stack.push(v);
+    } else if (o instanceof PDFArray) {
+      for (let i = 0; i < o.size(); i++) stack.push(o.get(i));
+    } else if (o instanceof PDFStream) {
+      stack.push(o.dict);
+    }
+  }
+  let dropped = 0;
+  for (const [ref] of ctx.enumerateIndirectObjects()) {
+    if (!seen.has(ref.tag)) {
+      ctx.delete(ref);
+      dropped++;
+    }
+  }
+  return dropped;
 }
 
 // ---------------------------------------------------------------- annotation builders

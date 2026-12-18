@@ -10,7 +10,7 @@ import { makeGraph } from './math/graph';
 import { makeEquation } from './math/latex';
 import { PDFDocument } from '@cantoo/pdf-lib';
 import { CanvasView, type CanvasBg } from './canvas/canvasView';
-import { readInk, writeInk, type CanvasMeta } from './pdf/pdfio';
+import { dropUnreachable, readInk, writeInk, type CanvasMeta } from './pdf/pdfio';
 import { CELL, displayedSize, drawTemplate, insertPage, makePagesPdf, setUserUnit, sizeFromChoice, type NewDocSpec } from './pdf/templates';
 import { insertPageDialog, newDocDialog } from './ui/pageDialogs';
 import { pdfjsLib } from './pdf/pdfjs';
@@ -495,6 +495,8 @@ export class App {
       const base = (pdfDoc.annotationStorage as any).size > 0 ? await pdfDoc.saveDocument() : d.base;
       const doc = await PDFDocument.load(base, { updateMetadata: false, ignoreEncryption: true, password: d.password } as any);
       edit(doc);
+      // A deleted page's content and pictures would otherwise stay in the file.
+      dropUnreachable(doc);
       const next = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
       const before = this.ann.snapshot();
       const page = this.view.page - 1;
