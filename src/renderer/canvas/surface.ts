@@ -1,0 +1,21 @@
+// What a drawing tool needs from the page it draws on.
+import type { Canvas } from 'fabric';
+
+export interface Surface {
+  readonly canvas: Canvas;
+  /** CSS pixels per scene unit (PDF point). */
+  readonly zoom: number;
+  readonly note?: { paper: string } | null;
+  /** Records an undo step after the tool changed objects. */
+  commit(): void;
+  /** Top canvas context transformed to scene coordinates; call ctx.restore() after drawing. */
+  topContext(): CanvasRenderingContext2D;
+  clearTop(): void;
+}
+
+export function isDark(color: string) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(color);
+  if (!m) return false;
+  const [r, g, b] = [1, 2, 3].map(i => parseInt(m[i], 16) / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45;
+}

@@ -1,0 +1,129 @@
+// The reading view: pdf.js PDFViewer with text selection, links, forms and search.
+import { pdfjsLib, PDF_DATA } from './pdfjs';
+import { EventBus, LinkTarget, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import 'pdfjs-dist/web/pdf_viewer.css';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+
+export type ScaleValue = 'auto' | 'page-width' | 'page-fit' | 'page-actual' | number;
+
+export class DocViewer {
+  readonly eventBus = new EventBus();
+  readonly linkService: PDFLinkService;
+  readonly findController: PDFFindController;
+  readonly viewer: PDFViewer;
+  doc: PDFDocumentProxy | null = null;
+  private task: ReturnType<typeof pdfjsLib.getDocument> | null = null;
+
+  constructor(readonly container: HTMLDivElement, viewerEl: HTMLDivElement) {
+    this.linkService = new PDFLinkService({ eventBus: this.eventBus, externalLinkTarget: LinkTarget.BLANK, externalLinkRel: 'noopener noreferrer' });
+    this.findController = new PDFFindController({ eventBus: this.eventBus, linkService: this.linkService, updateMatchesCountOnProgress: true });
+    this.viewer = new PDFViewer({
+      container,
+      viewer: viewerEl,
+      eventBus: this.eventBus,
+      linkService: this.linkService,
+      findController: this.findController,
+      textLayerMode: 1,
+      annotationMode: pdfjsLib.AnnotationMode.ENABLE_FORMS,
+      annotationEditorMode: pdfjsLib.AnnotationEditorType.DISABLE,
+      removePageBorders: false,
+      imageResourcesPath: '',
+      enablePrintAutoRotate: false,
+    } as any);
+    this.linkService.setViewer(this.viewer);
+    container.addEventListener('wheel', e => this.onWheel(e), { passive: false });
+  }
+
+  /** Opens a document. Throws pdfjsLib.PasswordException when a password is needed. */
+  async open(data: Uint8Array, password?: string) {
+    this.close();
+    this.task = pdfjsLib.getDocument({ data, password, ...PDF_DATA, enableHWA: true } as any);
+    const doc = await this.task.promise;
+    this.doc = doc;
+    this.viewer.setDocument(doc);
+    this.linkService.setDocument(doc, null);
+    return doc;
+  }
+
+  close() {
+    if (!this.doc && !this.task) return;
+    this.viewer.setDocument(null as any);
+    this.linkService.setDocument(null, null);
+    this.task?.destroy();
+    this.task = null;
+    this.doc = null;
+  }
+
+  get pageCount() {
+    return this.doc?.numPages ?? 0;
+  }
+
+  get page() {
+    return this.viewer.currentPageNumber;
+  }
+
+  set page(n: number) {
+    if (this.doc) this.viewer.currentPageNumber = Math.max(1, Math.min(this.pageCount, n));
+  }
+
+  get scale() {
+    return this.viewer.currentScale;
+  }
+
+  get scaleValue() {
+    return this.viewer.currentScaleValue;
+  }
+
+  setScale(v: ScaleValue) {
+    this.viewer.currentScaleValue = String(v);
+  }
+
+  zoomIn() {
+    this.viewer.increaseScale();
+  }
+
+  zoomOut() {
+    this.viewer.decreaseScale();
+  }
+
+  rotate(delta: number) {
+    this.viewer.pagesRotation = (this.viewer.pagesRotation + delta + 360) % 360;
+  }
+
+  get spread() {
+    return this.viewer.spreadMode;
+  }
+
+  set spread(mode: number) {
+    this.viewer.spreadMode = mode;
+  }
+
+  pageView(i: number): any {
+    return this.viewer.getPageView(i);
+  }
+
+  find(query: string, opts: { again?: boolean; previous?: boolean; caseSensitive?: boolean; entireWord?: boolean } = {}) {
+    this.eventBus.dispatch('find', {
+      source: this,
+      type: opts.again ? 'again' : '',
+      query,
+      caseSensitive: !!opts.caseSensitive,
+      entireWord: !!opts.entireWord,
+      highlightAll: true,
+      findPrevious: !!opts.previous,
+      matchDiacritics: false,
+    });
+  }
+
+  closeFind() {
+    this.eventBus.dispatch('findbarclose', { source: this });
+  }
+
+  private onWheel(e: WheelEvent) {
+    if (!(e.ctrlKey || e.metaKey) || !this.doc) return;
+    e.preventDefault();
+    const px = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    const factor = Math.exp(-px * 0.0025);
+    this.viewer.updateScale({ drawingDelay: 300, scaleFactor: factor, origin: [e.clientX, e.clientY] });
+  }
+}

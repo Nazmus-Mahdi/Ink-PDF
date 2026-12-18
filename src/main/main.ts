@@ -1,0 +1,421 @@
+// Ink PDF main process: windows, file access, saving, recent files, printing.
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, screen, shell } from 'electron';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+declare const __DEV__: boolean;
+
+const SCHEME = 'app';
+const TITLEBAR_H = 44;
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+]);
+
+app.setAppUserModelId('app.inkpdf.reader');
+// Tests run with their own settings folder.
+if (process.env.INK_PDF_USER_DATA) app.setPath('userData', process.env.INK_PDF_USER_DATA);
+
+// ---------------------------------------------------------------- persisted state
+
+const userData = () => app.getPath('userData');
+const statePath = () => path.join(userData(), 'state.json');
+const backupsDir = () => path.join(userData(), 'Backups');
+
+interface State {
+  recent: { path: string; opened: number }[];
+  bounds?: { x: number; y: number; width: number; height: number; maximized: boolean };
+  theme?: 'system' | 'light' | 'dark';
+}
+
+let state: State = { recent: [] };
+
+function loadState() {
+  try {
+    state = { recent: [], ...JSON.parse(fs.readFileSync(statePath(), 'utf8')) };
+  } catch {
+    state = { recent: [] };
+  }
+}
+
+let saveStateTimer: NodeJS.Timeout | undefined;
+function saveState() {
+  clearTimeout(saveStateTimer);
+  saveStateTimer = setTimeout(() => {
+    fs.mkdirSync(userData(), { recursive: true });
+    fs.writeFileSync(statePath(), JSON.stringify(state, null, 1));
+  }, 200);
+}
+
+function addRecent(p: string) {
+  state.recent = [{ path: p, opened: Date.now() }, ...state.recent.filter(r => r.path.toLowerCase() !== p.toLowerCase())].slice(0, 20);
+  app.addRecentDocument(p);
+  saveState();
+}
+
+// ---------------------------------------------------------------- windows
+
+interface WinInfo {
+  file: string | null;
+  dirty: boolean;
+  forceClose: boolean;
+  pendingOpen: string | null;
+}
+const wins = new Map<number, WinInfo>();
+
+function themeColors() {
+  const dark = nativeTheme.shouldUseDarkColors;
+  return { color: '#00000000', symbolColor: dark ? '#ffffff' : '#1a1a1a', height: TITLEBAR_H };
+}
+
+function initialBounds() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const b = state.bounds;
+  if (b && screen.getAllDisplays().some(d => {
+    const a = d.workArea;
+    return b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80 && b.y >= a.y - 10 && b.y < a.y + a.height - 80;
+  })) return b;
+  const width = Math.min(1360, Math.round(wa.width * 0.82));
+  const height = Math.min(920, Math.round(wa.height * 0.88));
+  return { x: wa.x + Math.round((wa.width - width) / 2), y: wa.y + Math.round((wa.height - height) / 2), width, height, maximized: false };
+}
+
+function createWindow(file: string | null): BrowserWindow {
+  const b = initialBounds();
+  const offset = BrowserWindow.getAllWindows().length * 28;
+  const win = new BrowserWindow({
+    x: b.x + offset,
+    y: b.y + offset,
+    width: b.width,
+    height: b.height,
+    minWidth: 640,
+    minHeight: 460,
+    show: false,
+    title: 'Ink PDF',
+    icon: path.join(__dirname, 'icon.ico'),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#202020' : '#f3f3f3',
+    backgroundMaterial: 'mica',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: themeColors(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  const info: WinInfo = { file: null, dirty: false, forceClose: false, pendingOpen: file };
+  wins.set(win.webContents.id, info);
+  if (b.maximized && offset === 0) win.maximize();
+
+  win.webContents.setVisualZoomLevelLimits(1, 1);
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', e => e.preventDefault());
+  win.webContents.on('before-input-event', (e, input) => {
+    // Developer tools only in dev builds
+    if (__DEV__ && input.type === 'keyDown' && input.key === 'F12') {
+      win.webContents.toggleDevTools();
+      e.preventDefault();
+    }
+  });
+
+  win.once('ready-to-show', () => win.show());
+  win.on('close', e => {
+    const i = wins.get(win.webContents.id);
+    rememberBounds(win);
+    if (!i || i.forceClose || !i.dirty) return;
+    e.preventDefault();
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      title: 'Ink PDF',
+      message: `Save changes to ${path.basename(i.file ?? 'this document')}?`,
+      detail: 'Your annotations will be lost if you don’t save them.',
+      buttons: ['Save', 'Don’t save', 'Cancel'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (choice === 0) win.webContents.send('app:save-and-close');
+    else if (choice === 1) {
+      i.forceClose = true;
+      win.close();
+    }
+  });
+  const wcId = win.webContents.id;
+  win.on('closed', () => wins.delete(wcId));
+
+  win.loadURL(`${SCHEME}://bundle/index.html`);
+  return win;
+}
+
+function rememberBounds(win: BrowserWindow) {
+  if (win.isDestroyed() || win.isMinimized()) return;
+  const n = win.getNormalBounds();
+  state.bounds = { ...n, maximized: win.isMaximized() };
+  saveState();
+}
+
+function infoOf(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
+  return wins.get(e.sender.id);
+}
+
+function winOf(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
+  return BrowserWindow.fromWebContents(e.sender)!;
+}
+
+/** Opens a file: in an empty window if there is one, otherwise in a new window. */
+function openPath(p: string) {
+  const abs = path.resolve(p);
+  for (const w of BrowserWindow.getAllWindows()) {
+    const i = wins.get(w.webContents.id);
+    if (i?.file && i.file.toLowerCase() === abs.toLowerCase()) {
+      if (w.isMinimized()) w.restore();
+      w.focus();
+      return;
+    }
+  }
+  const empty = BrowserWindow.getAllWindows().find(w => {
+    const i = wins.get(w.webContents.id);
+    return i && !i.file && !i.pendingOpen;
+  });
+  if (empty) {
+    empty.webContents.send('app:open-file', abs);
+    if (empty.isMinimized()) empty.restore();
+    empty.focus();
+  } else createWindow(abs);
+}
+
+function pdfArg(argv: string[]): string | null {
+  const a = argv.slice(app.isPackaged ? 1 : 2).find(x => !x.startsWith('-') && /\.pdf$/i.test(x));
+  return a && fs.existsSync(a) ? path.resolve(a) : null;
+}
+
+// ---------------------------------------------------------------- file helpers
+
+async function writeAtomic(target: string, bytes: Uint8Array) {
+  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.tmp`);
+  await fsp.writeFile(tmp, bytes);
+  try {
+    await fsp.rename(tmp, target);
+  } catch (err) {
+    // Rename can fail if another program holds the file; fall back to overwriting in place.
+    await fsp.rm(tmp, { force: true });
+    await fsp.writeFile(target, bytes);
+    void err;
+  }
+}
+
+/** Copies the file to the backups folder once per window session, before the first save. */
+const backedUp = new Set<string>();
+async function backupOnce(file: string) {
+  const key = file.toLowerCase();
+  if (backedUp.has(key) || !fs.existsSync(file)) return;
+  await fsp.mkdir(backupsDir(), { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+  const dest = path.join(backupsDir(), `${path.parse(file).name} (before ${stamp}).pdf`);
+  await fsp.copyFile(file, dest);
+  backedUp.add(key);
+  // Keep the 60 newest backups.
+  const files = (await fsp.readdir(backupsDir())).map(f => path.join(backupsDir(), f));
+  const stats = await Promise.all(files.map(async f => ({ f, t: (await fsp.stat(f)).mtimeMs })));
+  for (const { f } of stats.sort((a, b) => b.t - a.t).slice(60)) await fsp.rm(f, { force: true });
+}
+
+// ---------------------------------------------------------------- IPC
+
+function wireIpc() {
+  ipcMain.handle('app:initial', e => {
+    const i = infoOf(e);
+    const p = i?.pendingOpen ?? null;
+    if (i) i.pendingOpen = null;
+    return { file: p, theme: state.theme ?? 'system', dev: __DEV__ };
+  });
+
+  ipcMain.handle('file:open-dialog', async e => {
+    const r = await dialog.showOpenDialog(winOf(e), {
+      title: 'Open PDF',
+      filters: [{ name: 'PDF documents', extensions: ['pdf'] }],
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (r.canceled || !r.filePaths.length) return null;
+    // The first file opens in this window, the rest in new windows.
+    for (const extra of r.filePaths.slice(1)) createWindow(extra);
+    return r.filePaths[0];
+  });
+
+  ipcMain.handle('file:read', async (e, p: string) => {
+    const bytes = await fsp.readFile(p);
+    const st = await fsp.stat(p);
+    const i = infoOf(e);
+    if (i) i.file = p;
+    addRecent(p);
+    return { path: p, name: path.basename(p), dir: path.dirname(p), size: st.size, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
+  });
+
+  ipcMain.handle('file:open-in-new-window', (_e, p: string) => openPath(p));
+
+  ipcMain.handle('file:save', async (_e, p: string, bytes: Uint8Array) => {
+    try {
+      await backupOnce(p);
+      await writeAtomic(p, bytes);
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.code === 'EBUSY' || err?.code === 'EPERM' ? 'The file is open in another program or is read-only.' : String(err?.message ?? err) };
+    }
+  });
+
+  ipcMain.handle('file:save-as-dialog', async (e, suggested: string) => {
+    const r = await dialog.showSaveDialog(winOf(e), {
+      title: 'Save a copy',
+      defaultPath: suggested,
+      filters: [{ name: 'PDF document', extensions: ['pdf'] }],
+    });
+    return r.canceled || !r.filePath ? null : r.filePath;
+  });
+
+  ipcMain.handle('file:write', async (e, p: string, bytes: Uint8Array) => {
+    try {
+      await writeAtomic(p, bytes);
+      const i = infoOf(e);
+      if (i) i.file = p;
+      addRecent(p);
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
+  });
+
+  ipcMain.handle('file:pick-image', async e => {
+    const r = await dialog.showOpenDialog(winOf(e), {
+      title: 'Insert image',
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }],
+      properties: ['openFile'],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const p = r.filePaths[0];
+    const ext = path.extname(p).slice(1).toLowerCase();
+    const type = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+    return { type, bytes: new Uint8Array(await fsp.readFile(p)) };
+  });
+
+  ipcMain.handle('recent:list', async () => {
+    const out = [];
+    for (const r of state.recent) {
+      try {
+        const st = await fsp.stat(r.path);
+        out.push({ path: r.path, name: path.basename(r.path), dir: path.dirname(r.path), opened: r.opened, size: st.size });
+      } catch {
+        // missing files are hidden, not removed (they may be on a drive that is not connected)
+      }
+    }
+    return out.slice(0, 12);
+  });
+
+  ipcMain.handle('recent:remove', (_e, p: string) => {
+    state.recent = state.recent.filter(r => r.path !== p);
+    saveState();
+  });
+
+  ipcMain.on('win:set-dirty', (e, dirty: boolean) => {
+    const i = infoOf(e);
+    if (i) i.dirty = dirty;
+    winOf(e)?.setDocumentEdited(dirty);
+  });
+
+  ipcMain.on('win:set-title', (e, title: string) => winOf(e)?.setTitle(title));
+
+  ipcMain.on('win:close-now', e => {
+    const i = infoOf(e);
+    if (i) i.forceClose = true;
+    winOf(e)?.close();
+  });
+
+  ipcMain.on('win:new', () => createWindow(null));
+
+  ipcMain.handle('theme:set', (e, t: 'system' | 'light' | 'dark') => {
+    state.theme = t;
+    saveState();
+    nativeTheme.themeSource = t;
+    for (const w of BrowserWindow.getAllWindows()) {
+      w.setTitleBarOverlay(themeColors());
+      if (w.webContents.id !== e.sender.id) w.webContents.send('app:theme', t);
+    }
+  });
+
+  ipcMain.handle('shell:show-in-folder', (_e, p: string) => shell.showItemInFolder(p));
+  ipcMain.handle('shell:open-backups', async () => {
+    await fsp.mkdir(backupsDir(), { recursive: true });
+    await shell.openPath(backupsDir());
+  });
+
+  ipcMain.handle('print:pdf', async (e, bytes: Uint8Array, title: string) => {
+    const owner = winOf(e);
+    const pw = new BrowserWindow({
+      show: false,
+      parent: owner,
+      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
+    });
+    printJobs.set(pw.webContents.id, bytes);
+    await pw.loadURL(`${SCHEME}://bundle/print.html`);
+    return new Promise<{ ok: boolean; error?: string }>(resolve => {
+      const onReady = (ev: Electron.IpcMainEvent, err?: string) => {
+        if (ev.sender.id !== pw.webContents.id) return;
+        ipcMain.removeListener('print:ready', onReady);
+        if (err) {
+          pw.destroy();
+          resolve({ ok: false, error: err });
+          return;
+        }
+        pw.webContents.print({ silent: false, printBackground: true, header: title }, (ok, reason) => {
+          printJobs.delete(pw.webContents.id);
+          pw.destroy();
+          resolve(ok || reason === 'Print job canceled' || reason === 'cancelled' ? { ok: true } : { ok: false, error: reason });
+        });
+      };
+      ipcMain.on('print:ready', onReady);
+    });
+  });
+  ipcMain.handle('print:job', e => printJobs.get(e.sender.id) ?? null);
+}
+
+const printJobs = new Map<number, Uint8Array>();
+
+// ---------------------------------------------------------------- app lifecycle
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', (_e, argv) => {
+    const p = pdfArg(argv);
+    if (p) openPath(p);
+    else createWindow(null);
+  });
+
+  app.whenReady().then(() => {
+    loadState();
+    nativeTheme.themeSource = state.theme ?? 'system';
+    Menu.setApplicationMenu(null);
+    const distDir = __dirname;
+    protocol.handle(SCHEME, req => {
+      const { host, pathname } = new URL(req.url);
+      if (host !== 'bundle') return new Response('Not found', { status: 404 });
+      const file = path.resolve(distDir, decodeURIComponent(pathname).replace(/^\/+/, ''));
+      const rel = path.relative(distDir, file);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return new Response('Forbidden', { status: 403 });
+      return net.fetch(pathToFileURL(file).toString());
+    });
+    wireIpc();
+    nativeTheme.on('updated', () => {
+      for (const w of BrowserWindow.getAllWindows()) w.setTitleBarOverlay(themeColors());
+    });
+    createWindow(pdfArg(process.argv));
+  });
+
+  app.on('window-all-closed', () => app.quit());
+}

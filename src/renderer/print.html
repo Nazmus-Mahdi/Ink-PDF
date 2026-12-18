@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' data: blob:">
+  <title>Print</title>
+  <style>
+    @page { margin: 0; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    .pg { page-break-after: always; break-after: page; display: flex; align-items: center; justify-content: center; width: 100vw; height: 100vh; overflow: hidden; }
+    .pg:last-child { page-break-after: auto; break-after: auto; }
+    .pg img { max-width: 100%; max-height: 100%; }
+  </style>
+</head>
+<body>
+  <script type="module" src="print.js"></script>
+</body>
+</html>

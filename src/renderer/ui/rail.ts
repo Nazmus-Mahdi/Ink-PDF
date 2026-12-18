@@ -1,0 +1,455 @@
+// The annotation rail: a floating tool column at the right edge that stays hidden while you read.
+// It slides in when the pointer rests near the right edge, or with the Annotate button, or with a
+// tool shortcut. Clicking the active tool again opens its options. A small bar floats above any
+// selection with the actions that apply to it.
+import type { FabricObject } from 'fabric';
+import type { Annotations } from '../canvas/annotations';
+import { HIGHLIGHT_COLORS, INK_COLORS, saveToolSettings, toolSettings, type ShapeKind } from '../canvas/settings';
+import type { ToolName } from '../canvas/tool';
+import { clear, h, icon } from './dom';
+
+export interface RailActions {
+  equation(): void;
+  graph(): void;
+  image(): void;
+  edit(o: FabricObject): void;
+  done(): void;
+  activate(tool: ToolName): void;
+}
+
+const TOOLS: { name: ToolName; icon: string; label: string; key: string }[] = [
+  { name: 'select', icon: 'select', label: 'Select', key: 'V' },
+  { name: 'pen', icon: 'pen', label: 'Pen', key: 'P' },
+  { name: 'highlighter', icon: 'highlighter', label: 'Highlighter', key: 'H' },
+  { name: 'eraser', icon: 'eraser', label: 'Eraser', key: 'E' },
+  { name: 'shape', icon: 'shape', label: 'Shapes', key: 'S' },
+  { name: 'text', icon: 'text', label: 'Text', key: 'T' },
+];
+
+const SHAPES: { kind: ShapeKind; icon: string; label: string }[] = [
+  { kind: 'line', icon: 'line', label: 'Line' },
+  { kind: 'arrow', icon: 'arrow', label: 'Arrow' },
+  { kind: 'rect', icon: 'rect', label: 'Rectangle' },
+  { kind: 'ellipse', icon: 'ellipse', label: 'Ellipse' },
+  { kind: 'triangle', icon: 'triangle', label: 'Triangle' },
+];
+
+type RailState = 'hidden' | 'peek' | 'active';
+
+export class Rail {
+  readonly el: HTMLDivElement;
+  readonly flyout: HTMLDivElement;
+  readonly selbar: HTMLDivElement;
+  private buttons = new Map<ToolName, HTMLButtonElement>();
+  private undoBtn: HTMLButtonElement;
+  private redoBtn: HTMLButtonElement;
+  private state: RailState = 'hidden';
+  private hideTimer: number | undefined;
+  private showTimer: number | undefined;
+  private flyoutFor: ToolName | null = null;
+  enabled = false;
+
+  constructor(private stage: HTMLElement, private ann: Annotations, private actions: RailActions) {
+    this.el = h('div', { class: 'rail', role: 'toolbar', 'aria-label': 'Annotation tools', 'aria-orientation': 'vertical' });
+    this.flyout = h('div', { class: 'flyout', role: 'dialog', 'aria-label': 'Tool options' });
+    this.selbar = h('div', { class: 'selbar', role: 'toolbar', 'aria-label': 'Selection' });
+
+    const done = this.rbtn('check', 'Done (Esc)', () => actions.done(), 'done');
+    this.el.append(done, h('div', { class: 'rsep' }));
+    for (const t of TOOLS) {
+      const b = this.rbtn(t.icon, `${t.label} (${t.key})`, () => this.onTool(t.name), 'tool');
+      b.dataset.tool = t.name;
+      if (t.name !== 'select' && t.name !== 'eraser') b.append(h('span', { class: 'ind' }));
+      this.buttons.set(t.name, b);
+      this.el.append(b);
+    }
+    this.el.append(
+      h('div', { class: 'rsep' }),
+      this.rbtn('equation', 'Equation (Ctrl+E)', () => actions.equation()),
+      this.rbtn('graph', 'Graph (Ctrl+Shift+G)', () => actions.graph()),
+      this.rbtn('image', 'Image', () => actions.image()),
+      h('div', { class: 'rsep' }),
+    );
+    this.undoBtn = this.rbtn('undo', 'Undo (Ctrl+Z)', () => void ann.undo());
+    this.redoBtn = this.rbtn('redo', 'Redo (Ctrl+Y)', () => void ann.redo());
+    this.el.append(this.undoBtn, this.redoBtn);
+    this.el.addEventListener('contextmenu', e => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-tool]');
+      if (!b) return;
+      e.preventDefault();
+      this.actions.activate(b.dataset.tool as ToolName);
+      this.openFlyout(b.dataset.tool as ToolName);
+    });
+
+    stage.append(this.el, this.flyout, this.selbar);
+    this.setState('hidden');
+    this.flyout.hidden = true;
+    this.selbar.hidden = true;
+
+    ann.on('tool', () => this.refresh());
+    ann.on('history', () => this.refreshHistory());
+    ann.on('selection', () => this.renderSelbar());
+    ann.on('mode', (on: boolean) => {
+      this.setState(on ? 'active' : this.state === 'active' ? 'hidden' : this.state);
+      if (!on) this.closeFlyout();
+      this.refresh();
+    });
+
+    // Reveal near the right edge (but not over the scrollbar), hide after the pointer leaves.
+    stage.addEventListener('pointermove', e => this.onStageMove(e));
+    stage.addEventListener('pointerleave', () => this.scheduleHide());
+    this.el.addEventListener('pointerenter', () => clearTimeout(this.hideTimer));
+    this.flyout.addEventListener('pointerenter', () => clearTimeout(this.hideTimer));
+    document.addEventListener('pointerdown', e => {
+      if (this.flyout.hidden) return;
+      const t = e.target as Node;
+      if (!this.flyout.contains(t) && !this.el.contains(t) && !(t as HTMLElement).closest?.('.menu')) this.closeFlyout();
+    }, true);
+    this.refresh();
+    this.refreshHistory();
+  }
+
+  private rbtn(name: string, title: string, onClick: () => void, cls = '') {
+    return h('button', { class: 'rbtn ' + cls, type: 'button', title, 'aria-label': title, onclick: onClick }, icon(name, 18));
+  }
+
+  // ---------------------------------------------------------------- visibility
+
+  private setState(s: RailState) {
+    this.state = s;
+    this.el.dataset.state = s;
+    this.stage.classList.toggle('rail-open', s !== 'hidden');
+  }
+
+  get isActive() {
+    return this.state === 'active';
+  }
+
+  show() {
+    if (!this.enabled) return;
+    clearTimeout(this.hideTimer);
+    if (this.state === 'hidden') this.setState('peek');
+  }
+
+  private onStageMove(e: PointerEvent) {
+    if (!this.enabled || this.state === 'active' || e.pointerType === 'touch') return;
+    const r = this.stage.getBoundingClientRect();
+    const scrollbar = 14;
+    const near = e.clientX > r.right - 84 && e.clientX < r.right - scrollbar;
+    const overRail = this.el.contains(e.target as Node);
+    if (near || overRail) {
+      clearTimeout(this.hideTimer);
+      if (this.state === 'hidden' && !this.showTimer) {
+        this.showTimer = setTimeout(() => {
+          this.showTimer = undefined;
+          this.show();
+        }, 160) as unknown as number;
+      }
+    } else {
+      clearTimeout(this.showTimer);
+      this.showTimer = undefined;
+      if (this.state === 'peek') this.scheduleHide();
+    }
+  }
+
+  private scheduleHide() {
+    clearTimeout(this.showTimer);
+    this.showTimer = undefined;
+    if (this.state !== 'peek' || !this.flyout.hidden) return;
+    clearTimeout(this.hideTimer);
+    this.hideTimer = setTimeout(() => {
+      if (this.state === 'peek') this.setState('hidden');
+    }, 700) as unknown as number;
+  }
+
+  // ---------------------------------------------------------------- tools
+
+  private onTool(name: ToolName) {
+    const current = this.ann.annotating && this.ann.toolName === name;
+    if (current) {
+      if (this.flyoutFor === name) this.closeFlyout();
+      else this.openFlyout(name);
+      return;
+    }
+    this.actions.activate(name);
+    if (this.flyoutFor) this.openFlyout(name);
+  }
+
+  refresh() {
+    for (const [name, b] of this.buttons) {
+      const on = this.ann.annotating && this.ann.toolName === name;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+      const ind = b.querySelector<HTMLElement>('.ind');
+      if (ind) ind.style.setProperty('--c', toolColor(name));
+    }
+    if (this.flyoutFor && this.flyoutFor !== this.ann.toolName) this.closeFlyout();
+  }
+
+  private refreshHistory() {
+    this.undoBtn.disabled = !this.ann.canUndo;
+    this.redoBtn.disabled = !this.ann.canRedo;
+  }
+
+  // ---------------------------------------------------------------- tool options flyout
+
+  openFlyout(name: ToolName) {
+    this.flyoutFor = name;
+    this.renderFlyout();
+    this.flyout.hidden = false;
+    this.positionFlyout();
+  }
+
+  closeFlyout() {
+    this.flyoutFor = null;
+    this.flyout.hidden = true;
+  }
+
+  private positionFlyout() {
+    const b = this.buttons.get(this.flyoutFor!);
+    if (!b) return;
+    const sr = this.stage.getBoundingClientRect();
+    const br = b.getBoundingClientRect();
+    const rr = this.el.getBoundingClientRect();
+    const fh = this.flyout.offsetHeight;
+    let top = br.top - sr.top - 10;
+    top = Math.max(10, Math.min(top, sr.height - fh - 10));
+    this.flyout.style.top = top + 'px';
+    this.flyout.style.right = sr.right - rr.left + 10 + 'px';
+  }
+
+  private renderFlyout() {
+    const el = this.flyout;
+    clear(el);
+    const name = this.flyoutFor!;
+    const rerender = () => {
+      saveToolSettings();
+      this.renderFlyout();
+      this.positionFlyout();
+      this.refresh();
+    };
+    const title = TOOLS.find(t => t.name === name)?.label ?? '';
+    el.append(h('div', { class: 'fly-title' }, title));
+    switch (name) {
+      case 'pen': {
+        const s = toolSettings.pen;
+        el.append(
+          section('Colour', colorGrid(INK_COLORS, s.color, c => { s.color = c; rerender(); })),
+          section('Thickness', slider(0.5, 16, 0.5, s.size, v => { s.size = v; saveToolSettings(); }, v => v.toFixed(1) + ' pt', s.color)),
+        );
+        break;
+      }
+      case 'highlighter': {
+        const s = toolSettings.highlighter;
+        el.append(
+          section('Colour', colorGrid(HIGHLIGHT_COLORS, s.color, c => { s.color = c; rerender(); })),
+          section('Thickness', slider(4, 40, 1, s.size, v => { s.size = v; saveToolSettings(); }, v => v + ' pt', s.color)),
+          section('Opacity', slider(0.15, 0.8, 0.05, s.opacity, v => { s.opacity = v; saveToolSettings(); }, v => Math.round(v * 100) + '%')),
+        );
+        break;
+      }
+      case 'eraser': {
+        const s = toolSettings.eraser;
+        el.append(
+          section('Mode', segmented([
+            { label: 'Partial', on: s.mode === 'partial', set: () => { s.mode = 'partial'; rerender(); } },
+            { label: 'Whole stroke', on: s.mode === 'stroke', set: () => { s.mode = 'stroke'; rerender(); } },
+          ])),
+          section('Size', slider(6, 80, 1, s.size, v => { s.size = v; saveToolSettings(); }, v => v + ' px')),
+        );
+        break;
+      }
+      case 'shape': {
+        const s = toolSettings.shape;
+        const kinds = h('div', { class: 'kinds' });
+        for (const k of SHAPES) {
+          kinds.append(h('button', { type: 'button', class: 'kind' + (s.kind === k.kind ? ' on' : ''), title: k.label, 'aria-label': k.label, onclick: () => { s.kind = k.kind; rerender(); } }, icon(k.icon, 18)));
+        }
+        el.append(
+          section('Shape', kinds),
+          section('Colour', colorGrid(INK_COLORS, s.color, c => { s.color = c; rerender(); })),
+          section('Line width', slider(0.5, 12, 0.5, s.size, v => { s.size = v; saveToolSettings(); }, v => v.toFixed(1) + ' pt')),
+          switchRow('Fill shape', s.fill, v => { s.fill = v; saveToolSettings(); }),
+        );
+        break;
+      }
+      case 'text': {
+        const s = toolSettings.text;
+        const sizes = h('div', { class: 'chips' });
+        for (const n of [10, 12, 14, 16, 20, 24, 32]) {
+          sizes.append(h('button', { type: 'button', class: 'chip' + (s.size === n ? ' on' : ''), onclick: () => { s.size = n; rerender(); } }, String(n)));
+        }
+        el.append(section('Colour', colorGrid(INK_COLORS, s.color, c => { s.color = c; rerender(); })), section('Size', sizes));
+        break;
+      }
+      case 'select': {
+        const s = toolSettings.select;
+        el.append(
+          section('Mode', segmented([
+            { label: 'Box', on: !s.lasso, set: () => { s.lasso = false; this.ann.applySelectMode(); rerender(); } },
+            { label: 'Lasso', on: s.lasso, set: () => { s.lasso = true; this.ann.applySelectMode(); rerender(); } },
+          ])),
+          switchRow('Snap to objects', s.snap, v => { s.snap = v; saveToolSettings(); this.ann.applySelectMode(); }),
+        );
+        break;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- selection bar
+
+  renderSelbar() {
+    const bar = this.selbar;
+    const layer = this.ann.active;
+    const sel = this.ann.selection;
+    const editing = (layer?.canvas.getActiveObject() as any)?.isEditing;
+    if (!layer || !sel.length || !this.ann.annotating || editing) {
+      bar.hidden = true;
+      return;
+    }
+    clear(bar);
+    const single = sel.length === 1 ? sel[0] : null;
+    if (single && (single.kind === 'equation' || single.kind === 'graph')) {
+      bar.append(h('button', { type: 'button', class: 'sb text', onclick: () => this.actions.edit(single) }, icon('edit', 16), h('span', {}, 'Edit')), h('div', { class: 'vsep' }));
+    }
+    const recolorable = sel.filter(o => ['ink', 'shape', 'text', 'highlight'].includes(o.kind ?? ''));
+    if (recolorable.length) {
+      const cur = colorOf(recolorable[0]);
+      const hl = recolorable.every(o => o.kind === 'highlight');
+      const btn = h('button', { type: 'button', class: 'sb', title: 'Colour', 'aria-label': 'Colour' }, h('span', { class: 'cdot', style: { '--c': cur } as any }));
+      btn.addEventListener('click', () => palettePopover(btn, hl ? HIGHLIGHT_COLORS : INK_COLORS, cur, c => this.ann.recolor(c)));
+      bar.append(btn, h('div', { class: 'vsep' }));
+    }
+    const locked = sel.every(o => o.locked);
+    bar.append(
+      this.sb('copy', 'Duplicate (Ctrl+D)', () => void this.ann.duplicate()),
+      this.sb('forward', 'Bring forward (Ctrl+])', () => this.ann.reorder('forward')),
+      this.sb('backward', 'Send backward (Ctrl+[)', () => this.ann.reorder('backward')),
+      this.sb(locked ? 'unlock' : 'lock', locked ? 'Unlock' : 'Lock', () => this.ann.toggleLock(), locked ? 'on' : ''),
+      h('div', { class: 'vsep' }),
+      this.sb('trash', 'Delete (Del)', () => this.ann.deleteSelection(), 'danger'),
+    );
+    bar.hidden = false;
+    this.positionSelbar();
+  }
+
+  positionSelbar() {
+    if (this.selbar.hidden) return;
+    const r = this.ann.active?.selectionClientRect();
+    if (!r) {
+      this.selbar.hidden = true;
+      return;
+    }
+    const sr = this.stage.getBoundingClientRect();
+    const bw = this.selbar.offsetWidth, bh = this.selbar.offsetHeight;
+    let x = r.left + r.width / 2 - bw / 2 - sr.left;
+    let y = r.top - sr.top - bh - 14;
+    if (y < 8) y = r.bottom - sr.top + 14;
+    x = Math.max(8, Math.min(x, sr.width - bw - 72));
+    y = Math.max(8, Math.min(y, sr.height - bh - 8));
+    this.selbar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+
+  private sb(name: string, title: string, onClick: () => void, cls = '') {
+    return h('button', { type: 'button', class: 'sb ' + cls, title, 'aria-label': title, onclick: onClick }, icon(name, 16));
+  }
+}
+
+// ---------------------------------------------------------------- small controls
+
+function toolColor(name: ToolName) {
+  switch (name) {
+    case 'pen': return toolSettings.pen.color;
+    case 'highlighter': return toolSettings.highlighter.color;
+    case 'shape': return toolSettings.shape.color;
+    case 'text': return toolSettings.text.color;
+    default: return 'transparent';
+  }
+}
+
+function colorOf(o: FabricObject): string {
+  const c = (o.kind === 'shape' ? o.stroke : o.fill) as string;
+  return typeof c === 'string' ? c.slice(0, 7) : '#000000';
+}
+
+function section(label: string, ...content: Node[]) {
+  return h('div', { class: 'fly-sec' }, h('div', { class: 'fly-lbl' }, label), ...content);
+}
+
+function colorGrid(colors: string[], current: string, set: (c: string) => void) {
+  const g = h('div', { class: 'swatches', role: 'radiogroup' });
+  const cur = current.toLowerCase();
+  for (const c of colors) {
+    g.append(h('button', {
+      type: 'button',
+      class: 'swatch' + (c.toLowerCase() === cur ? ' on' : ''),
+      style: { '--c': c } as any,
+      title: c,
+      'aria-label': c,
+      role: 'radio',
+      'aria-checked': String(c.toLowerCase() === cur),
+      onclick: () => set(c),
+    }));
+  }
+  const custom = !colors.some(c => c.toLowerCase() === cur);
+  const input = h('input', { type: 'color', value: current.slice(0, 7), title: 'Custom colour', 'aria-label': 'Custom colour', class: 'swatch custom' + (custom ? ' on' : '') });
+  if (custom) input.style.setProperty('--c', current);
+  input.addEventListener('change', () => set(input.value));
+  g.append(input);
+  return g;
+}
+
+function slider(min: number, max: number, step: number, value: number, set: (v: number) => void, fmt: (v: number) => string, dotColor?: string) {
+  const out = h('span', { class: 'val' }, fmt(value));
+  const input = h('input', { type: 'range', min, max, step, value });
+  const pct = () => ((Number(input.value) - min) / (max - min)) * 100 + '%';
+  input.style.setProperty('--p', pct());
+  const dot = dotColor ? h('span', { class: 'size-dot', style: { '--c': dotColor } as any }) : null;
+  const sizeDot = () => {
+    if (!dot) return;
+    const s = Math.max(2, Math.min(22, Number(input.value) * 1.2));
+    dot.style.width = dot.style.height = s + 'px';
+  };
+  sizeDot();
+  input.addEventListener('input', () => {
+    out.textContent = fmt(Number(input.value));
+    input.style.setProperty('--p', pct());
+    sizeDot();
+    set(Number(input.value));
+  });
+  return h('div', { class: 'slider' }, input, dot ? h('span', { class: 'dot-box' }, dot) : null, out);
+}
+
+function segmented(items: { label: string; on: boolean; set: () => void }[]) {
+  const g = h('div', { class: 'segmented', role: 'radiogroup' });
+  for (const it of items) g.append(h('button', { type: 'button', class: it.on ? 'on' : '', role: 'radio', 'aria-checked': String(it.on), onclick: it.set }, it.label));
+  return g;
+}
+
+function switchRow(label: string, on: boolean, set: (v: boolean) => void) {
+  const input = h('input', { type: 'checkbox', role: 'switch', checked: on });
+  input.addEventListener('change', () => set(input.checked));
+  return h('label', { class: 'switch-row' }, h('span', {}, label), h('span', { class: 'switch' }, input, h('span', { class: 'track' })));
+}
+
+export function palettePopover(anchor: HTMLElement, colors: string[], current: string, set: (c: string) => void) {
+  document.querySelector('.pop-palette')?.remove();
+  const pop = h('div', { class: 'menu pop-palette' });
+  pop.append(colorGrid(colors, current, c => {
+    pop.remove();
+    set(c);
+  }));
+  document.body.append(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(6, Math.min(r.left + r.width / 2 - pop.offsetWidth / 2, innerWidth - pop.offsetWidth - 6)) + 'px';
+  pop.style.top = (r.bottom + 8 + pop.offsetHeight > innerHeight ? r.top - pop.offsetHeight - 8 : r.bottom + 8) + 'px';
+  setTimeout(() => {
+    const off = (e: Event) => {
+      if (!pop.contains(e.target as Node)) {
+        pop.remove();
+        document.removeEventListener('pointerdown', off, true);
+      }
+    };
+    document.addEventListener('pointerdown', off, true);
+  });
+}

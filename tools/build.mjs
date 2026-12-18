@@ -1,0 +1,84 @@
+// Builds the app into dist/: main process, preload, renderer bundle and static assets.
+// Usage: node tools/build.mjs [--dev]   (--dev: no minify, inline source maps)
+import * as esbuild from 'esbuild';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dist = path.join(root, 'dist');
+const nm = path.join(root, 'node_modules');
+const dev = process.argv.includes('--dev');
+
+fs.rmSync(dist, { recursive: true, force: true });
+fs.mkdirSync(dist, { recursive: true });
+
+function copy(src, dest, filter = () => true) {
+  const st = fs.statSync(src);
+  if (st.isDirectory()) {
+    for (const f of fs.readdirSync(src)) copy(path.join(src, f), path.join(dest, f), filter);
+  } else if (filter(src)) {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+  }
+}
+
+// Static renderer files
+const r = path.join(root, 'src', 'renderer');
+for (const f of ['index.html', 'print.html', 'mathjax-config.js']) copy(path.join(r, f), path.join(dist, f));
+copy(path.join(root, 'build', 'icon.png'), path.join(dist, 'icon.png'));
+copy(path.join(root, 'build', 'icon.ico'), path.join(dist, 'icon.ico'));
+
+// pdf.js worker and data files
+const pdfjs = path.join(nm, 'pdfjs-dist');
+copy(path.join(pdfjs, 'build', 'pdf.worker.min.mjs'), path.join(dist, 'vendor', 'pdfjs', 'pdf.worker.min.mjs'));
+for (const d of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
+  if (fs.existsSync(path.join(pdfjs, d))) copy(path.join(pdfjs, d), path.join(dist, 'vendor', 'pdfjs', d));
+}
+
+// MathJax (TeX input + SVG output) and its SVG font
+const jsOnly = f => f.endsWith('.js') && !f.endsWith('.map');
+copy(path.join(nm, 'mathjax', 'startup.js'), path.join(dist, 'vendor', 'mathjax', 'startup.js'));
+copy(path.join(nm, 'mathjax', 'core.js'), path.join(dist, 'vendor', 'mathjax', 'core.js'));
+copy(path.join(nm, 'mathjax', 'input'), path.join(dist, 'vendor', 'mathjax', 'input'), jsOnly);
+copy(path.join(nm, 'mathjax', 'output'), path.join(dist, 'vendor', 'mathjax', 'output'), jsOnly);
+const font = path.join(nm, '@mathjax', 'mathjax-newcm-font');
+copy(path.join(font, 'svg.js'), path.join(dist, 'vendor', 'mathjax-fonts', 'mathjax-newcm-font', 'svg.js'));
+copy(path.join(font, 'svg'), path.join(dist, 'vendor', 'mathjax-fonts', 'mathjax-newcm-font', 'svg'), jsOnly);
+
+const common = {
+  bundle: true,
+  minify: !dev,
+  sourcemap: dev ? 'inline' : false,
+  logLevel: 'warning',
+  legalComments: 'none',
+  define: { __DEV__: String(dev) },
+};
+
+await Promise.all([
+  esbuild.build({
+    ...common,
+    entryPoints: { main: path.join(root, 'src', 'main', 'main.ts'), preload: path.join(root, 'src', 'main', 'preload.ts') },
+    outdir: dist,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    external: ['electron'],
+  }),
+  esbuild.build({
+    ...common,
+    entryPoints: { renderer: path.join(r, 'main.ts'), print: path.join(r, 'print.ts') },
+    outdir: dist,
+    platform: 'browser',
+    format: 'esm',
+    target: 'chrome140',
+    loader: { '.svg': 'dataurl', '.png': 'dataurl', '.gif': 'dataurl' },
+    alias: { westures: path.join(r, 'stubs', 'westures.js') },
+  }),
+]);
+
+const size = dir => fs.readdirSync(dir, { recursive: true }).reduce((s, f) => {
+  const p = path.join(dir, f);
+  return s + (fs.statSync(p).isFile() ? fs.statSync(p).size : 0);
+}, 0);
+console.log(`Built ${dev ? '(dev)' : ''} dist: ${(size(dist) / 1048576).toFixed(1)} MB`);

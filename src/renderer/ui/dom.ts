@@ -1,0 +1,168 @@
+import {
+  createElement,
+  type IconNode,
+  Archive,
+  ArrowDownToLine,
+  ArrowRight,
+  ArrowUpToLine,
+  BookOpen,
+  BringToFront,
+  CaseSensitive,
+  ChartSpline,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Circle,
+  Clock,
+  Columns2,
+  Copy,
+  Ellipsis,
+  Eraser,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  Hand,
+  Highlighter,
+  Image,
+  Info,
+  Keyboard,
+  Lasso,
+  ListTree,
+  Lock,
+  LockOpen,
+  Magnet,
+  Minus,
+  MousePointer2,
+  MoveHorizontal,
+  PanelLeft,
+  Pen,
+  PenLine,
+  Plus,
+  Printer,
+  Redo2,
+  RotateCcw,
+  RotateCw,
+  Save,
+  Scan,
+  Search,
+  SendToBack,
+  Shapes,
+  Sigma,
+  Slash,
+  Square,
+  SquarePen,
+  SunMoon,
+  Trash2,
+  Triangle,
+  Type,
+  Undo2,
+  WholeWord,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide';
+
+const ICONS: Record<string, IconNode> = {
+  archive: Archive,
+  back: ArrowDownToLine,
+  arrow: ArrowRight,
+  front: ArrowUpToLine,
+  book: BookOpen,
+  forward: BringToFront,
+  caseSensitive: CaseSensitive,
+  graph: ChartSpline,
+  check: Check,
+  chevronDown: ChevronDown,
+  prev: ChevronLeft,
+  next: ChevronRight,
+  chevronUp: ChevronUp,
+  ellipse: Circle,
+  clock: Clock,
+  twoPage: Columns2,
+  copy: Copy,
+  more: Ellipsis,
+  eraser: Eraser,
+  newWindow: FilePlus2,
+  file: FileText,
+  folderOpen: FolderOpen,
+  hand: Hand,
+  highlighter: Highlighter,
+  image: Image,
+  info: Info,
+  keyboard: Keyboard,
+  lasso: Lasso,
+  outline: ListTree,
+  lock: Lock,
+  unlock: LockOpen,
+  magnet: Magnet,
+  minus: Minus,
+  select: MousePointer2,
+  fitWidth: MoveHorizontal,
+  sidebar: PanelLeft,
+  pen: Pen,
+  annotate: PenLine,
+  plus: Plus,
+  print: Printer,
+  redo: Redo2,
+  rotateLeft: RotateCcw,
+  rotateRight: RotateCw,
+  save: Save,
+  fitPage: Scan,
+  search: Search,
+  backward: SendToBack,
+  shape: Shapes,
+  equation: Sigma,
+  line: Slash,
+  rect: Square,
+  edit: SquarePen,
+  theme: SunMoon,
+  trash: Trash2,
+  triangle: Triangle,
+  text: Type,
+  undo: Undo2,
+  wholeWord: WholeWord,
+  close: X,
+  zoomIn: ZoomIn,
+  zoomOut: ZoomOut,
+};
+
+export function icon(name: string, size = 16): SVGElement {
+  const el = createElement(ICONS[name] ?? ICONS.more);
+  el.setAttribute('width', String(size));
+  el.setAttribute('height', String(size));
+  el.setAttribute('stroke-width', '1.6');
+  el.setAttribute('aria-hidden', 'true');
+  return el;
+}
+
+type Attrs = Record<string, any>;
+
+export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: (Node | string | null | undefined | false)[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style' && typeof v === 'object') {
+      for (const [p, val] of Object.entries(v)) {
+        if (p.startsWith('--')) el.style.setProperty(p, String(val));
+        else (el.style as any)[p] = val;
+      }
+    }
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k in el && typeof v !== 'string') (el as any)[k] = v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of children) if (c !== null && c !== undefined && c !== false) el.append(c);
+  return el;
+}
+
+/** Square icon button with a tooltip. */
+export function iconButton(name: string, title: string, onClick: (e: MouseEvent) => void, cls = ''): HTMLButtonElement {
+  return h('button', { class: 'icon ' + cls, title, 'aria-label': title, type: 'button', onclick: onClick }, icon(name));
+}
+
+export function clear(el: Element) {
+  while (el.firstChild) el.firstChild.remove();
+}

@@ -1,0 +1,90 @@
+# Ink PDF
+
+A clean PDF reader for Windows with annotation tools that stay out of the way until you want them.
+
+- Reading looks like Edge: one slim title bar, pages, find, zoom, rotate, thumbnails and contents.
+- Annotation tools sit in a floating rail on the right edge. It is hidden while you read. Move the pointer to the right edge to show it, or press **A** or click **Annotate**.
+- **Ctrl+S** saves into the same PDF. The first save of each file in a session keeps a backup of the original.
+- Annotations are saved as standard PDF annotations, so Edge, Acrobat and other readers show them. Ink PDF can still edit them later.
+
+## 1. Install
+
+1. Run `release\Ink-PDF-Setup-1.0.0.exe`.
+2. Windows SmartScreen may warn, because the installer is not signed. Click **More info**, then **Run anyway**.
+3. Choose the install folder (the default is your user folder, so no admin rights are needed).
+4. Start Ink PDF from the Start menu or the desktop shortcut.
+
+### Make it the default for PDFs (optional)
+
+1. Right-click any PDF, then **Open with → Choose another app**.
+2. Pick **Ink PDF** and tick **Always use this app**.
+
+PDFs you open in Edge from the web are not affected.
+
+## 2. Use
+
+| Task | How |
+|---|---|
+| Open a PDF | Ctrl+O, drag a file onto the window, or pick from Recent |
+| Find text | Ctrl+F, then Enter / Shift+Enter or F3 |
+| Zoom | Ctrl+wheel, Ctrl+= / Ctrl+-, Ctrl+0 to reset, or the zoom menu |
+| Go to page | Ctrl+G, or type in the page box |
+| Pages and contents | The sidebar button at the top left |
+| Start annotating | A, the **Annotate** button, or hover the right edge |
+| Tool options | Click the active tool again, or right-click any tool |
+| Save / save a copy | Ctrl+S / Ctrl+Shift+S |
+| Print | Ctrl+P |
+| All shortcuts | F1 |
+
+### Tools
+
+| Tool | Key | Notes |
+|---|---|---|
+| Select | V | Lasso mode and snapping in its options |
+| Pen | P | Pressure from pen input; colour and thickness |
+| Highlighter | H | Multiply blend, so text stays readable |
+| Eraser | E | Partial (cuts strokes) or whole-object |
+| Shapes | S | Rectangle, ellipse, triangle, line, arrow; optional fill |
+| Text | T | Click to place a text box |
+| Equation | Ctrl+E | LaTeX with live preview |
+| Graph | Ctrl+Shift+G | Plots functions with math.js |
+| Image | rail button, paste or drop | |
+
+Selected items show a small bar with Edit (equations and graphs), colour, duplicate, bring forward, send backward, lock and delete. Undo is Ctrl+Z and redo is Ctrl+Y.
+
+Touch: one finger scrolls, pen and mouse draw. Space or the middle mouse button pans.
+
+## 3. How saving works
+
+1. Ctrl+S writes to a temporary file, then replaces the original in one step.
+2. Before the first save of a file in each session, the original is copied to the Backups folder (More menu → **Backups**). The newest 60 backups are kept.
+3. If the file is open in another program and locked, Ink PDF says so and offers **Save a copy**.
+4. Closing with unsaved changes asks Save / Don't save / Cancel.
+
+## 4. Limits
+
+- Text boxes, equations, graphs and images are saved as image stamps. Other readers show them sharp (600 dpi; pictures keep their own resolution if it is lower) but cannot edit their text.
+- If you change an Ink PDF annotation in another app, Ink PDF restores its own copy the next time you save in Ink PDF.
+- Password-protected PDFs open, but are saved without the password.
+- There is no Read Aloud.
+
+## 5. Build from source
+
+Needs Node.js 22 or later.
+
+```powershell
+npm install
+node node_modules/electron/install.js
+npm run build
+npm start
+```
+
+| Command | Does |
+|---|---|
+| `npm run typecheck` | TypeScript check |
+| `npm test` | End-to-end test of the real app (29 checks) |
+| `npm run dist` | Builds `release\Ink-PDF-Setup-<version>.exe` |
+| `node tools/make-icons.mjs` | Rebuilds `build\icon.png` and `build\icon.ico` |
+| `node tools/check-dpi.mjs <file.pdf>` | Shows the resolution of saved image stamps |
+
+Test screenshots and saved sample files go to `test-output\`.

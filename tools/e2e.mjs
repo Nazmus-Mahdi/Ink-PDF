@@ -1,0 +1,280 @@
+// End-to-end test of the real app with real mouse and keyboard input.
+// Works on temporary copies of the test PDFs; never touches the originals.
+import { _electron as electron, chromium } from 'playwright-core';
+import { PDFDocument, PDFName, PDFDict, PDFRawStream, decodePDFRawStream } from '@cantoo/pdf-lib';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const out = path.join(root, 'test-output');
+fs.mkdirSync(out, { recursive: true });
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'inkpdf-e2e-'));
+const userData = path.join(work, 'userdata');
+const five = path.join(work, 'five-pages.pdf');
+const mixed = path.join(work, 'mixed-pages.pdf');
+fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), five);
+fs.copyFileSync(path.join(root, 'test-fixtures', 'mixed-pages.pdf'), mixed);
+
+const results = [];
+const check = (name, ok, detail = '') => {
+  results.push({ name, ok: !!ok, detail });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+};
+
+async function launch(file) {
+  const app = await electron.launch({
+    executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    args: [path.join(root, 'dist', 'main.js'), file],
+    env: { ...process.env, INK_PDF_USER_DATA: userData },
+  });
+  const win = await app.firstWindow();
+  const errors = [];
+  win.on('pageerror', e => errors.push(e.message));
+  win.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await win.setViewportSize({ width: 1280, height: 860 });
+  await win.waitForFunction(() => window.__app?.doc && document.querySelectorAll('.pdfViewer .page canvas').length > 0, null, { timeout: 20000 });
+  await win.waitForTimeout(600);
+  return { app, win, errors };
+}
+
+const counts = win => win.evaluate(() => Object.fromEntries([...window.__app.ann.snapshot()].map(([k, v]) => [k, v.length])));
+const kinds = (win, page) => win.evaluate(p => (window.__app.ann.snapshot().get(p) ?? []).map(s => JSON.parse(s).kind), page);
+const pageBox = (win, n) => win.locator(`.pdfViewer .page[data-page-number="${n}"]`).boundingBox();
+
+async function stroke(win, pts) {
+  await win.mouse.move(pts[0][0], pts[0][1]);
+  await win.mouse.down();
+  for (const [x, y] of pts.slice(1)) await win.mouse.move(x, y, { steps: 4 });
+  await win.mouse.up();
+  await win.waitForTimeout(120);
+}
+
+// ---------------------------------------------------------------- session 1: annotate and save
+let { app, win, errors } = await launch(five);
+check('opens a PDF in reading mode', !(await win.evaluate(() => document.getElementById('app').classList.contains('annotating'))), `pages=${await win.locator('.pdfViewer .page').count()}`);
+check('text layer present (selectable text)', (await win.locator('.page[data-page-number="1"] .textLayer span').count()) > 0);
+check('rail hidden while reading', (await win.locator('.rail').getAttribute('data-state')) === 'hidden');
+
+// Find
+await win.keyboard.press('Control+f');
+await win.keyboard.type('gamma');
+await win.waitForTimeout(800);
+const findText = await win.locator('.find-count').textContent();
+check('find in document', /of\s+\d+/.test(findText ?? ''), findText);
+await win.screenshot({ path: path.join(out, '01-find.png') });
+await win.keyboard.press('Escape');
+
+// Hover the right edge: the rail peeks
+await win.mouse.move(1200, 420);
+await win.mouse.move(1232, 430, { steps: 5 });
+await win.waitForTimeout(700);
+check('rail appears on right-edge hover', (await win.locator('.rail').getAttribute('data-state')) === 'peek');
+await win.screenshot({ path: path.join(out, '02-rail-peek.png') });
+await win.mouse.move(600, 400, { steps: 5 });
+await win.waitForTimeout(1200);
+check('rail hides again when the pointer leaves', (await win.locator('.rail').getAttribute('data-state')) === 'hidden');
+
+// Pen
+let b = await pageBox(win, 1);
+await win.keyboard.press('p');
+check('P enters annotate mode with the pen', await win.evaluate(() => window.__app.ann.annotating && window.__app.ann.toolName === 'pen'));
+await stroke(win, [[b.x + 120, b.y + 320], [b.x + 170, b.y + 290], [b.x + 220, b.y + 330], [b.x + 270, b.y + 290], [b.x + 320, b.y + 330]]);
+// Highlighter over the text line
+await win.keyboard.press('h');
+await stroke(win, [[b.x + 80, b.y + 155], [b.x + 300, b.y + 156], [b.x + 495, b.y + 156]]);
+// Rectangle
+await win.keyboard.press('s');
+await win.evaluate(() => { window.__app.ann.setTool('shape'); });
+await stroke(win, [[b.x + 380, b.y + 280], [b.x + 520, b.y + 360]]);
+// Text
+await win.keyboard.press('t');
+await win.mouse.click(b.x + 120, b.y + 420);
+await win.keyboard.type('Check this step');
+await win.keyboard.press('Escape');
+await win.waitForTimeout(150);
+await win.keyboard.press('v');
+let k = await kinds(win, 0);
+check('pen, highlighter, shape and text create objects on page 1', ['ink', 'highlight', 'shape', 'text'].every(x => k.includes(x)), k.join(','));
+
+// Equation and graph through their dialogs
+await win.keyboard.press('Control+e');
+await win.locator('dialog textarea').fill('\\sigma^2 = \\frac{1}{N}\\sum_{i=1}^{N}(x_i-\\mu)^2');
+await win.waitForTimeout(900);
+await win.screenshot({ path: path.join(out, '03-equation-dialog.png') });
+await win.locator('dialog .btn.primary').click();
+await win.waitForTimeout(500);
+await win.keyboard.press('Control+Shift+g');
+await win.waitForTimeout(600);
+await win.screenshot({ path: path.join(out, '04-graph-dialog.png') });
+await win.locator('dialog .btn.primary').click();
+await win.waitForTimeout(600);
+k = await kinds(win, 0);
+check('equation and graph insert on the current page', k.includes('equation') && k.includes('graph'), k.join(','));
+check('inserted item is selected with a selection bar', await win.locator('.selbar').isVisible());
+await win.screenshot({ path: path.join(out, '05-selection-bar.png') });
+
+// Tool flyout
+await win.keyboard.press('Escape');
+await win.keyboard.press('p');
+await win.locator('.rbtn[data-tool="pen"]').click();
+await win.waitForTimeout(300);
+check('clicking the active tool opens its options', await win.locator('.flyout').isVisible());
+await win.screenshot({ path: path.join(out, '06-pen-options.png') });
+await win.locator('.flyout .swatch').nth(2).click();
+await win.waitForTimeout(100);
+const penColor = await win.evaluate(() => JSON.parse(localStorage.getItem('ink.toolSettings') ?? '{}')?.pen?.color ?? null);
+await win.waitForTimeout(400);
+check('choosing a colour updates the pen', (await win.evaluate(() => document.querySelector('.rbtn[data-tool="pen"] .ind').style.getPropertyValue('--c'))) === '#c4314b', String(penColor));
+await win.mouse.click(700, 760);
+await win.waitForTimeout(150);
+
+// Undo / redo
+const before = (await counts(win))[0];
+await win.keyboard.press('Control+z');
+await win.waitForTimeout(250);
+const afterUndo = (await counts(win))[0] ?? 0;
+await win.keyboard.press('Control+y');
+await win.waitForTimeout(250);
+const afterRedo = (await counts(win))[0];
+check('undo and redo', afterUndo === before - 1 && afterRedo === before, `${before} → ${afterUndo} → ${afterRedo}`);
+
+// Partial eraser splits a stroke (on empty page 2)
+await win.evaluate(() => { window.__app.view.page = 2; });
+await win.waitForTimeout(600);
+await win.keyboard.press('p');
+b = await pageBox(win, 2);
+await stroke(win, [[b.x + 120, b.y + 520], [b.x + 260, b.y + 520], [b.x + 400, b.y + 520]]);
+const inkBefore = (await kinds(win, 1)).filter(x => x === 'ink').length;
+await win.keyboard.press('e');
+await stroke(win, [[b.x + 260, b.y + 495], [b.x + 261, b.y + 545]]);
+const inkAfter = (await kinds(win, 1)).filter(x => x === 'ink').length;
+check('partial eraser splits a stroke in two', inkAfter === inkBefore + 1, `${inkBefore} → ${inkAfter}`);
+
+// Page 3 and zoom
+await win.evaluate(() => { window.__app.view.page = 3; });
+await win.waitForTimeout(700);
+b = await pageBox(win, 3);
+await win.keyboard.press('p');
+await stroke(win, [[b.x + 150, b.y + 200], [b.x + 300, b.y + 260], [b.x + 450, b.y + 200]]);
+check('drawing on page 3 lands on page 3', ((await counts(win))[2] ?? 0) === 1, JSON.stringify(await counts(win)));
+await win.keyboard.press('Control+=');
+await win.keyboard.press('Control+=');
+await win.waitForTimeout(900);
+const geo = await win.evaluate(() => {
+  const l = window.__app.ann.layers.get(2);
+  const page = document.querySelector('.page[data-page-number="3"] .canvasWrapper').getBoundingClientRect();
+  const lay = l.el.getBoundingClientRect();
+  return { dw: Math.abs(page.width - lay.width), dh: Math.abs(page.height - lay.height), dx: Math.abs(page.left - lay.left), dy: Math.abs(page.top - lay.top), attached: l.el.isConnected };
+});
+check('annotation layer follows zoom exactly', geo.attached && geo.dw < 1.5 && geo.dh < 1.5 && geo.dx < 1.5 && geo.dy < 1.5, JSON.stringify(geo));
+await win.screenshot({ path: path.join(out, '07-zoomed-page3.png') });
+await win.keyboard.press('Control+0');
+await win.waitForTimeout(500);
+
+// Save
+const totalBefore = Object.values(await counts(win)).reduce((a, c) => a + c, 0);
+const sizeBefore = fs.statSync(five).size;
+check('title shows unsaved state', ((await win.locator('.docstate').textContent()) ?? '').includes('Edited'));
+await win.keyboard.press('Escape');
+await win.keyboard.press('Escape');
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+const sizeAfter = fs.statSync(five).size;
+check('Ctrl+S writes into the same file', sizeAfter !== sizeBefore, `${sizeBefore} → ${sizeAfter} bytes`);
+const backups = fs.existsSync(path.join(userData, 'Backups')) ? fs.readdirSync(path.join(userData, 'Backups')) : [];
+check('a backup of the original is kept', backups.length === 1 && fs.statSync(path.join(userData, 'Backups', backups[0])).size === sizeBefore, backups.join(', '));
+check('no errors in session 1', errors.length === 0, errors.slice(0, 3).join(' | '));
+await win.emulateMedia({ colorScheme: 'dark' });
+await win.waitForTimeout(300);
+await win.screenshot({ path: path.join(out, '08-dark.png') });
+await app.close();
+
+// ---------------------------------------------------------------- inspect the saved file
+const saved = await PDFDocument.load(fs.readFileSync(five));
+const perPage = saved.getPages().map(p => {
+  const annots = p.node.Annots();
+  const list = [];
+  for (let i = 0; i < (annots?.size() ?? 0); i++) {
+    const d = annots.lookup(i);
+    if (d instanceof PDFDict && d.has(PDFName.of('InkPDF'))) list.push(d.get(PDFName.of('Subtype')).toString().slice(1));
+  }
+  return list;
+});
+const subtypes = perPage.flat();
+check('saved file has standard annotations', subtypes.length === totalBefore, `page1: ${perPage[0].join(',')}; page3: ${perPage[2].join(',')}`);
+const data = saved.catalog.lookup(PDFName.of('InkPDFData'));
+const payload = data instanceof PDFRawStream ? JSON.parse(new TextDecoder().decode(decodePDFRawStream(data).decode())) : null;
+check('saved file keeps the editable data', !!payload && Object.values(payload.pages).flat().length === totalBefore);
+const text = (await import('node:child_process')).execSync; void text;
+
+// ---------------------------------------------------------------- session 2: reopen
+({ app, win, errors } = await launch(five));
+await win.waitForTimeout(800);
+const reopened = Object.values(await counts(win)).reduce((a, c) => a + c, 0);
+check('reopening restores editable annotations', reopened === totalBefore, `${reopened} of ${totalBefore}`);
+const pdfjsAnnots = await win.locator('.page[data-page-number="1"] .annotationLayer section').count();
+check('no duplicate copies drawn by the reader', pdfjsAnnots === 0, `pdf.js annotation elements on page 1: ${pdfjsAnnots}`);
+check('reopened file is clean (not edited)', !(await win.locator('.docstate.on').count()));
+await win.screenshot({ path: path.join(out, '09-reopened.png') });
+// Second save must not duplicate annotations
+await win.keyboard.press('p');
+b = await pageBox(win, 1);
+await stroke(win, [[b.x + 450, b.y + 450], [b.x + 520, b.y + 480]]);
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+check('no errors in session 2', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+const saved2 = await PDFDocument.load(fs.readFileSync(five));
+const n2 = saved2.getPages().reduce((s, p) => s + (p.node.Annots()?.size() ?? 0), 0);
+check('saving again does not duplicate annotations', n2 === totalBefore + 1, `${n2} annotations`);
+
+// ---------------------------------------------------------------- mixed page sizes, rotation, crop box
+({ app, win, errors } = await launch(mixed));
+await win.keyboard.press('p');
+for (const n of [1, 2, 3, 4]) {
+  await win.evaluate(p => { window.__app.view.page = p; }, n);
+  await win.waitForTimeout(600);
+  b = await pageBox(win, n);
+  // A frame 20 pt inside the visible page edges, in screen space
+  const z = await win.evaluate(p => window.__app.ann.layers.get(p - 1)?.zoom ?? window.__app.view.scale * 96 / 72, n);
+  const m = 20 * z + 9;
+  await win.keyboard.press('s');
+  await stroke(win, [[b.x + m, b.y + m], [b.x + b.width - m, b.y + b.height - m]]);
+}
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+check('no errors on mixed pages', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+// Each rectangle must sit 20 pt inside the visible (crop) box in PDF user space.
+const mdoc = await PDFDocument.load(fs.readFileSync(mixed));
+const frames = mdoc.getPages().map(p => {
+  const a = p.node.Annots();
+  const d = a?.lookup(0);
+  const r = d?.lookup(PDFName.of('Rect'))?.asArray().map(x => x.asNumber());
+  const cb = p.getCropBox();
+  if (!r) return null;
+  const sw = 2 / 2 + 1; // half stroke + padding added to Rect (Square and Polygon alike)
+  return [r[0] + sw - cb.x, r[1] + sw - cb.y, cb.x + cb.width - (r[2] - sw), cb.y + cb.height - (r[3] - sw)].map(v => Math.round(v));
+});
+check('rectangles align on rotated and cropped pages', frames.every(f => f && f.every(v => Math.abs(v - 20) <= 2)), JSON.stringify(frames));
+
+// ---------------------------------------------------------------- other readers: Microsoft Edge
+const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] });
+const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+await page.goto('file:///' + five.replace(/\\/g, '/'));
+await page.waitForTimeout(3500);
+await page.screenshot({ path: path.join(out, '10-saved-file-in-edge.png') });
+await page.goto('file:///' + mixed.replace(/\\/g, '/'));
+await page.waitForTimeout(3000);
+await page.screenshot({ path: path.join(out, '11-mixed-in-edge.png') });
+await browser.close();
+
+fs.writeFileSync(path.join(out, 'e2e-results.json'), JSON.stringify(results, null, 1));
+fs.copyFileSync(five, path.join(out, 'saved-five-pages.pdf'));
+fs.copyFileSync(mixed, path.join(out, 'saved-mixed-pages.pdf'));
+const failed = results.filter(r => !r.ok).length;
+console.log(`\n${results.length - failed}/${results.length} passed`);
+fs.rmSync(work, { recursive: true, force: true });
+process.exit(failed ? 1 : 0);
