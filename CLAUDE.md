@@ -9,7 +9,7 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 | `npm install` then `node node_modules/electron/install.js` | Setup (npm may block Electron's postinstall) |
 | `npm run typecheck` | Must be clean before finishing |
 | `npm run build` | esbuild bundle to `dist/` |
-| `npm test` | Real-app end-to-end test (`tools/e2e.mjs`, 29 checks). Run after every change |
+| `npm test` | Real-app end-to-end test (`tools/e2e.mjs`, 42 checks). Run after every change |
 | `npm run dist` | NSIS installer to `release/` |
 | `node tools/check-dpi.mjs <file.pdf>` | Prints resolution of saved image stamps |
 
@@ -30,6 +30,9 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 - Text/equation/graph/image become `/Stamp` with a 600 dpi PNG appearance (`RASTER` in `pdfio.ts`); bitmaps are not upsampled; 36 MP cap.
 - pdf.js removes unknown children of a page div on reset; a MutationObserver re-attaches layers. Don't remove it.
 - Reading mode: `.ink-layer` has `pointer-events:none` so text selection and links work.
+- Open order: `ann.reset()` must run before `view.open()`. `open()` resolves after 'pagesinit' (it sets the start zoom there; pdf.js ignores earlier scale changes), and 'pagesinit' starts the page observer that `reset()` would otherwise disconnect.
+- Clipboard: Electron 45 has only the async `clipboard.read/write/has` API (no readImage). Copying annotations clears the system clipboard so an older picture doesn't win on Ctrl+V.
+- Title bar is a 3-column grid; media queries drop the Annotate word (<1120px), fit/rotate (<960px), quick tools (<760px).
 
 ## Known gaps / improvement ideas
 

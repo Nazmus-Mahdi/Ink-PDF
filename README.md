@@ -4,15 +4,17 @@ A clean PDF reader for Windows with annotation tools that stay out of the way un
 
 - Reading looks like Edge: one slim title bar, pages, find, zoom, rotate, thumbnails and contents.
 - Annotation tools sit in a floating rail on the right edge. It is hidden while you read. Move the pointer to the right edge to show it, or press **A** or click **Annotate**.
+- Pen, highlighter and eraser also sit in the top bar, next to **Annotate**, for one-click access.
 - **Ctrl+S** saves into the same PDF. The first save of each file in a session keeps a backup of the original.
 - Annotations are saved as standard PDF annotations, so Edge, Acrobat and other readers show them. Ink PDF can still edit them later.
 
 ## 1. Install
 
-1. Run `release\Ink-PDF-Setup-1.0.0.exe`.
-2. Windows SmartScreen may warn, because the installer is not signed. Click **More info**, then **Run anyway**.
-3. Choose the install folder (the default is your user folder, so no admin rights are needed).
-4. Start Ink PDF from the Start menu or the desktop shortcut.
+1. Download `Ink-PDF-Setup-1.0.1.exe` from the repository's **Releases** page, or build it (section 5).
+2. Run it.
+3. Windows SmartScreen may warn, because the installer is not signed. Click **More info**, then **Run anyway**.
+4. Choose the install folder (the default is your user folder, so no admin rights are needed).
+5. Start Ink PDF from the Start menu or the desktop shortcut.
 
 ### Make it the default for PDFs (optional)
 
@@ -28,10 +30,13 @@ PDFs you open in Edge from the web are not affected.
 | Open a PDF | Ctrl+O, drag a file onto the window, or pick from Recent |
 | Find text | Ctrl+F, then Enter / Shift+Enter or F3 |
 | Zoom | Ctrl+wheel, Ctrl+= / Ctrl+-, Ctrl+0 to reset, or the zoom menu |
+| Fit page / fit width | The ↕ / ↔ button (it shows what it will do next) |
+| Rotate the page | The rotate button, or the More menu |
+| Full screen | F11, or More → Full screen |
 | Go to page | Ctrl+G, or type in the page box |
 | Pages and contents | The sidebar button at the top left |
-| Start annotating | A, the **Annotate** button, or hover the right edge |
-| Tool options | Click the active tool again, or right-click any tool |
+| Start annotating | A, the **Annotate** button, the pen / highlighter / eraser buttons in the top bar, or hover the right edge |
+| Tool options | Click the active tool again (rail or top bar), or right-click any tool |
 | Save / save a copy | Ctrl+S / Ctrl+Shift+S |
 | Print | Ctrl+P |
 | All shortcuts | F1 |
@@ -44,11 +49,11 @@ PDFs you open in Edge from the web are not affected.
 | Pen | P | Pressure from pen input; colour and thickness |
 | Highlighter | H | Multiply blend, so text stays readable |
 | Eraser | E | Partial (cuts strokes) or whole-object |
-| Shapes | S | Rectangle, ellipse, triangle, line, arrow; optional fill |
+| Shapes | S | Rectangle, ellipse, triangle, line, arrow; optional fill. **Snap to corners** (on by default): ends jump to nearby corners and line ends; a blue ring shows the target |
 | Text | T | Click to place a text box |
 | Equation | Ctrl+E | LaTeX with live preview |
 | Graph | Ctrl+Shift+G | Plots functions with math.js |
-| Image | rail button, paste or drop | |
+| Image | rail button, Ctrl+V, or drop | The button offers **From file…** or **Paste from clipboard**. Ctrl+V pastes a copied picture or screenshot, even while reading |
 
 Selected items show a small bar with Edit (equations and graphs), colour, duplicate, bring forward, send backward, lock and delete. Undo is Ctrl+Z and redo is Ctrl+Y.
 
@@ -82,7 +87,7 @@ npm start
 | Command | Does |
 |---|---|
 | `npm run typecheck` | TypeScript check |
-| `npm test` | End-to-end test of the real app (29 checks) |
+| `npm test` | End-to-end test of the real app (42 checks; it borrows the clipboard and restores your text) |
 | `npm run dist` | Builds `release\Ink-PDF-Setup-<version>.exe` |
 | `node tools/make-icons.mjs` | Rebuilds `build\icon.png` and `build\icon.ico` |
 | `node tools/check-dpi.mjs <file.pdf>` | Shows the resolution of saved image stamps |

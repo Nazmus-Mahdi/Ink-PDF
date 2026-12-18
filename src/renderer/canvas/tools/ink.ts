@@ -1,6 +1,7 @@
 // Pen and highlighter. Strokes are pressure-sensitive outlines from perfect-freehand,
 // stored as filled Fabric paths. The input points are kept on the object (`ink`)
 // so the eraser can split a stroke later.
+import { highlighterCursor, penCursor } from '../cursors';
 import { Path, Point, util, type FabricObject } from 'fabric';
 import { getStroke } from 'perfect-freehand';
 import type { Surface as Board } from '../surface';
@@ -89,7 +90,9 @@ function round(v: number, k = 100) {
 
 export class InkTool implements Tool {
   fabricInput = false;
-  cursor = 'crosshair';
+  get cursor() {
+    return this.name === 'pen' ? penCursor(toolSettings.pen.color) : highlighterCursor(toolSettings.highlighter.color);
+  }
   private pts: number[][] = [];
   private simulate = true;
   private active = false;

@@ -53,6 +53,8 @@ export class App {
     pageIn: HTMLInputElement;
     pageCount: HTMLElement;
     zoomBtn: HTMLButtonElement;
+    fitBtn: HTMLButtonElement;
+    quick: HTMLDivElement;
     annotBtn: HTMLButtonElement;
     saveBtn: HTMLButtonElement;
     searchBtn: HTMLButtonElement;
@@ -79,11 +81,12 @@ export class App {
     this.rail = new Rail(this.el.stage, this.ann, {
       equation: () => void this.insertEquation(),
       graph: () => void this.insertGraph(),
-      image: () => void this.insertImage(),
+      image: anchor => void this.imageMenu(anchor),
       edit: o => void this.editObject(this.ann.active!, o),
       done: () => this.setAnnotating(false),
       activate: t => this.useTool(t),
     });
+    this.el.quick.append(...this.rail.quickButtons(['pen', 'highlighter', 'eraser']));
     this.wireViewer();
     this.wireAnnotations();
     this.wireWindow();
@@ -128,20 +131,22 @@ export class App {
       tb('zoomOut', 'Zoom out (Ctrl+−)', () => this.view.zoomOut()),
       this.el.zoomBtn,
       tb('zoomIn', 'Zoom in (Ctrl++)', () => this.view.zoomIn()),
-      h('div', { class: 'tsep' }),
-      tb('fitPage', 'Fit to page / width', () => this.toggleFit()),
-      tb('rotateRight', 'Rotate clockwise', () => this.view.rotate(90)),
+      h('div', { class: 'tsep opt' }),
+      (this.el.fitBtn = tb('fitPage', 'Fit to page', () => this.toggleFit(), 'opt')),
+      tb('rotateRight', 'Rotate page clockwise', () => this.view.rotate(90), 'opt'),
     );
 
     this.el.searchBtn = tb('search', 'Find (Ctrl+F)', () => this.openFind(), 'doc-only');
-    this.el.annotBtn = h('button', { type: 'button', class: 'annot-btn doc-only', title: 'Annotate (A)', 'aria-pressed': 'false', onclick: () => this.setAnnotating(!this.ann.annotating) }, icon('annotate', 17), h('span', {}, 'Annotate'));
+    // Pen, highlighter and eraser are one click away; they share a group with Annotate.
+    this.el.quick = h('div', { class: 'quick', role: 'group', 'aria-label': 'Quick tools' });
+    this.el.annotBtn = h('button', { type: 'button', class: 'annot-btn', title: 'Annotate (A)', 'aria-pressed': 'false', onclick: () => this.setAnnotating(!this.ann.annotating) }, icon('annotate', 17), h('span', {}, 'Annotate'));
     this.el.saveBtn = tb('save', 'Save (Ctrl+S)', () => void this.save(), 'doc-only');
     this.el.more = tb('more', 'More options', () => this.moreMenu());
 
     this.el.titlebar = h('header', { class: 'titlebar' },
       h('div', { class: 'tb-left' }, logo, this.el.sideBtn, h('div', { class: 'title' }, this.el.name, this.el.state)),
       this.el.center,
-      h('div', { class: 'tb-right' }, this.el.searchBtn, this.el.annotBtn, this.el.saveBtn, this.el.more, h('div', { class: 'wco' })),
+      h('div', { class: 'tb-right' }, this.el.searchBtn, h('div', { class: 'annot-group doc-only' }, this.el.quick, this.el.annotBtn), this.el.saveBtn, this.el.more, h('div', { class: 'wco' })),
     );
 
     // Stage: the scrolling document, find bar, start screen and overlays.
@@ -254,6 +259,8 @@ export class App {
       for (;;) {
         try {
           ink = await readInk(bytes, password);
+          // Reset before opening: open() resolves after 'pagesinit', which starts the page observer.
+          this.ann.reset(ink.pages);
           await this.view.open(ink.base.slice(), password);
           break;
         } catch (err: any) {
@@ -268,7 +275,6 @@ export class App {
         }
       }
       this.doc = { path: file.path, name: file.name, base: ink.base, password, hadInk: ink.found > 0 || Object.keys(ink.pages).length > 0 };
-      this.ann.reset(ink.pages);
       this.setAnnotating(false);
       this.setDirty(false);
       this.root.classList.remove('no-doc');
@@ -279,7 +285,6 @@ export class App {
       this.rail.enabled = true;
       const doc = this.view.doc!;
       (doc.annotationStorage as any).onSetModified = () => this.setDirty(true);
-      this.view.setScale('auto');
       this.el.pageCount.textContent = `/ ${doc.numPages}`;
       this.el.pageIn.value = '1';
       if (this.root.classList.contains('side-open')) this.sidebar.build();
@@ -422,6 +427,26 @@ export class App {
     await this.ann.insert([await makeGraph(cfg)]);
   }
 
+  private async imageMenu(anchor: HTMLElement) {
+    const has = await api.clipboardHasImage();
+    showMenu(anchor, [
+      { label: 'From file…', icon: 'imageFile', action: () => void this.insertImage() },
+      { label: 'Paste from clipboard', icon: 'paste', hint: 'Ctrl+V', disabled: !has, action: () => void this.pasteClipboardImage() },
+    ]);
+  }
+
+  /** Inserts the picture on the system clipboard. Returns false when there is none. */
+  async pasteClipboardImage() {
+    const pic = await api.clipboardImage();
+    if (!pic) {
+      toast('There is no picture on the clipboard.');
+      return false;
+    }
+    if (!this.ann.annotating) this.useTool('select');
+    await this.insertImage(new Blob([pic.bytes as BlobPart], { type: pic.type }));
+    return true;
+  }
+
   async insertImage(blob?: Blob) {
     if (!this.doc) return;
     let f = blob;
@@ -463,6 +488,7 @@ export class App {
     });
     bus.on('scalechanging', ({ scale }: { scale: number }) => {
       (this.el.zoomBtn.firstChild as HTMLElement).textContent = Math.round(scale * 100) + '%';
+      this.updateFitBtn();
       this.rail.positionSelbar();
     });
     bus.on('updatefindmatchescount', ({ matchesCount }: any) => this.showFindCount(matchesCount));
@@ -487,6 +513,20 @@ export class App {
 
   private toggleFit() {
     this.view.setScale(this.view.scaleValue === 'page-fit' ? 'page-width' : 'page-fit');
+    this.updateFitBtn();
+  }
+
+  /** The fit button shows what it will do next: fit the whole page, or fit the width. */
+  private updateFitBtn() {
+    const toWidth = this.view.scaleValue === 'page-fit';
+    const label = toWidth ? 'Fit to width' : 'Fit to page';
+    this.el.fitBtn.title = label;
+    this.el.fitBtn.setAttribute('aria-label', label);
+    this.el.fitBtn.replaceChildren(icon(toWidth ? 'fitWidth' : 'fitPage', 18));
+  }
+
+  private toggleFullScreen() {
+    void api.toggleFullScreen();
   }
 
   private zoomMenu() {
@@ -512,7 +552,9 @@ export class App {
       { label: 'Save a copy…', hint: 'Ctrl+Shift+S', disabled: !has, action: () => void this.saveAs() },
       { label: 'Print…', icon: 'print', hint: 'Ctrl+P', disabled: !has, action: () => void this.print() },
       { separator: true },
+      { label: 'Rotate clockwise', icon: 'rotateRight', disabled: !has, action: () => this.view.rotate(90) },
       { label: 'Rotate counterclockwise', icon: 'rotateLeft', disabled: !has, action: () => this.view.rotate(-90) },
+      { label: 'Full screen', icon: 'fullscreen', hint: 'F11', action: () => this.toggleFullScreen() },
       { label: 'Show in folder', icon: 'folderOpen', disabled: !has, action: () => void api.showInFolder(this.doc!.path) },
       { separator: true },
       { label: 'Theme', icon: 'theme', action: () => this.themeMenu() },
@@ -658,13 +700,21 @@ export class App {
   }
 
   private async onPaste(e: ClipboardEvent) {
-    if (!this.doc || !this.ann.annotating) return;
+    if (!this.doc) return;
     const t = e.target as HTMLElement;
     if (t.closest('input, textarea, [contenteditable]')) return;
     const file = [...(e.clipboardData?.items ?? [])].find(i => i.type.startsWith('image/'))?.getAsFile();
+    if (file) {
+      // A picture pastes in reading mode too: it switches to annotating.
+      e.preventDefault();
+      if (!this.ann.annotating) this.useTool('select');
+      await this.insertImage(file);
+      return;
+    }
+    if (!this.ann.annotating) return;
     e.preventDefault();
-    if (file) await this.insertImage(file);
-    else await this.ann.paste();
+    if (this.ann.hasClipboard) await this.ann.paste();
+    else await this.pasteClipboardImage();
   }
 
   private onKey(e: KeyboardEvent, down: boolean) {
@@ -691,6 +741,7 @@ export class App {
     if (ctrl && k === 'o') return run(() => void this.openDialog());
     if (ctrl && k === 'n') return run(() => api.newWindow());
     if (e.key === 'F1') return run(() => this.showShortcuts());
+    if (e.key === 'F11') return run(() => this.toggleFullScreen());
     if (!this.doc) return;
     if (ctrl && e.shiftKey && k === 's') return run(() => void this.saveAs());
     if (ctrl && k === 's') return run(() => void this.save());
@@ -722,8 +773,8 @@ export class App {
     if (ctrl && (k === 'y' || (e.shiftKey && k === 'z'))) return run(() => void this.ann.redo());
 
     if (this.ann.annotating) {
-      if (ctrl && k === 'c' && this.ann.selection.length) return run(() => this.ann.copy());
-      if (ctrl && k === 'x' && this.ann.selection.length) return run(() => this.ann.cut());
+      if (ctrl && k === 'c' && this.ann.selection.length) return run(() => { this.ann.copy(); void api.clearClipboard(); });
+      if (ctrl && k === 'x' && this.ann.selection.length) return run(() => { this.ann.cut(); void api.clearClipboard(); });
       if (ctrl && k === 'd') return run(() => void this.ann.duplicate());
       if (ctrl && k === 'a') return run(() => void this.ann.selectAll());
       if (ctrl && k === ']') return run(() => this.ann.reorder(e.shiftKey ? 'front' : 'forward'));

@@ -10,7 +10,7 @@ export const toolSettings = {
   pen: { color: INK_COLORS[0], size: 2 },
   highlighter: { color: HIGHLIGHT_COLORS[0], size: 14, opacity: 0.45 },
   eraser: { mode: 'partial' as EraserMode, size: 18 },
-  shape: { kind: 'rect' as ShapeKind, color: INK_COLORS[2], size: 2, fill: false },
+  shape: { kind: 'rect' as ShapeKind, color: INK_COLORS[2], size: 2, fill: false, snap: true },
   text: { color: INK_COLORS[0], size: 14 },
   select: { lasso: false, snap: true },
   customColor: '#5c2e91',

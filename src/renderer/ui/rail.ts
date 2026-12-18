@@ -11,7 +11,7 @@ import { clear, h, icon } from './dom';
 export interface RailActions {
   equation(): void;
   graph(): void;
-  image(): void;
+  image(anchor: HTMLElement): void;
   edit(o: FabricObject): void;
   done(): void;
   activate(tool: ToolName): void;
@@ -41,6 +41,7 @@ export class Rail {
   readonly flyout: HTMLDivElement;
   readonly selbar: HTMLDivElement;
   private buttons = new Map<ToolName, HTMLButtonElement>();
+  private quick = new Map<ToolName, HTMLButtonElement>();
   private undoBtn: HTMLButtonElement;
   private redoBtn: HTMLButtonElement;
   private state: RailState = 'hidden';
@@ -63,11 +64,12 @@ export class Rail {
       this.buttons.set(t.name, b);
       this.el.append(b);
     }
+    const imgBtn: HTMLButtonElement = this.rbtn('image', 'Image (from file or clipboard)', () => actions.image(imgBtn));
     this.el.append(
       h('div', { class: 'rsep' }),
       this.rbtn('equation', 'Equation (Ctrl+E)', () => actions.equation()),
       this.rbtn('graph', 'Graph (Ctrl+Shift+G)', () => actions.graph()),
-      this.rbtn('image', 'Image', () => actions.image()),
+      imgBtn,
       h('div', { class: 'rsep' }),
     );
     this.undoBtn = this.rbtn('undo', 'Undo (Ctrl+Z)', () => void ann.undo());
@@ -103,10 +105,28 @@ export class Rail {
     document.addEventListener('pointerdown', e => {
       if (this.flyout.hidden) return;
       const t = e.target as Node;
-      if (!this.flyout.contains(t) && !this.el.contains(t) && !(t as HTMLElement).closest?.('.menu')) this.closeFlyout();
+      if (!this.flyout.contains(t) && !this.el.contains(t) && !(t as HTMLElement).closest?.('.menu, .qt')) this.closeFlyout();
     }, true);
     this.refresh();
     this.refreshHistory();
+  }
+
+  /** Title-bar shortcuts for the most used tools. Same behaviour as the rail buttons. */
+  quickButtons(names: ToolName[]) {
+    return names.map(n => {
+      const t = TOOLS.find(x => x.name === n)!;
+      const b = h('button', { type: 'button', class: 'qt', title: `${t.label} (${t.key})`, 'aria-label': t.label, 'aria-pressed': 'false', onclick: () => this.onTool(n) }, icon(t.icon, 18));
+      b.dataset.tool = n;
+      if (n !== 'eraser') b.append(h('span', { class: 'ind' }));
+      b.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        this.actions.activate(n);
+        this.openFlyout(n);
+      });
+      this.quick.set(n, b);
+      this.refresh();
+      return b;
+    });
   }
 
   private rbtn(name: string, title: string, onClick: () => void, cls = '') {
@@ -176,7 +196,7 @@ export class Rail {
   }
 
   refresh() {
-    for (const [name, b] of this.buttons) {
+    for (const [name, b] of [...this.buttons, ...this.quick]) {
       const on = this.ann.annotating && this.ann.toolName === name;
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', String(on));
@@ -224,6 +244,7 @@ export class Rail {
     const name = this.flyoutFor!;
     const rerender = () => {
       saveToolSettings();
+      if (name === 'pen' || name === 'highlighter') this.ann.setTool(name); // re-applies the tinted cursor
       this.renderFlyout();
       this.positionFlyout();
       this.refresh();
@@ -270,6 +291,7 @@ export class Rail {
           section('Colour', colorGrid(INK_COLORS, s.color, c => { s.color = c; rerender(); })),
           section('Line width', slider(0.5, 12, 0.5, s.size, v => { s.size = v; saveToolSettings(); }, v => v.toFixed(1) + ' pt')),
           switchRow('Fill shape', s.fill, v => { s.fill = v; saveToolSettings(); }),
+          switchRow('Snap to corners', s.snap, v => { s.snap = v; saveToolSettings(); }),
         );
         break;
       }

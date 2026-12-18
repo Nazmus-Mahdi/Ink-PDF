@@ -66,6 +66,59 @@ check('find in document', /of\s+\d+/.test(findText ?? ''), findText);
 await win.screenshot({ path: path.join(out, '01-find.png') });
 await win.keyboard.press('Escape');
 
+// Title-bar view buttons, clicked with the mouse
+const viewState = () => win.evaluate(() => ({ scale: window.__app.view.scale, val: window.__app.view.scaleValue, rot: window.__app.view.viewer.pagesRotation }));
+const clickTitle = async sel => { const bx = await win.locator(sel).first().boundingBox(); await win.mouse.click(bx.x + bx.width / 2, bx.y + bx.height / 2); await win.waitForTimeout(450); };
+const v0 = await viewState();
+await clickTitle('button[title="Zoom in (Ctrl++)"]');
+const v1 = await viewState();
+check('zoom-in button enlarges the page', v1.scale > v0.scale, `${Math.round(v0.scale * 100)}% → ${Math.round(v1.scale * 100)}%`);
+await clickTitle('button[title="Zoom out (Ctrl+−)"]');
+const v2 = await viewState();
+check('zoom-out button shrinks it again', v2.scale < v1.scale, `${Math.round(v1.scale * 100)}% → ${Math.round(v2.scale * 100)}%`);
+await clickTitle('.tb-center button[title="Fit to page"]');
+const v3 = await viewState();
+const fitTitle = await win.locator('.tb-center button[title^="Fit to"]').getAttribute('title');
+check('fit button fits the page, then offers fit to width', v3.val === 'page-fit' && fitTitle === 'Fit to width', `${v3.val}, button now: ${fitTitle}`);
+await clickTitle('.tb-center button[title="Fit to width"]');
+check('fit button fits the width', (await viewState()).val === 'page-width');
+await clickTitle('button[title="Rotate page clockwise"]');
+const v4 = await viewState();
+await clickTitle('button[title="Rotate page clockwise"]');
+await clickTitle('button[title="Rotate page clockwise"]');
+await clickTitle('button[title="Rotate page clockwise"]');
+check('rotate button turns the page', v4.rot === 90 && (await viewState()).rot === 0, `rotation after one click: ${v4.rot}°`);
+await win.evaluate(() => window.__app.view.setScale('auto'));
+await win.waitForTimeout(500);
+
+// Full screen (F11)
+await win.keyboard.press('F11');
+await win.waitForTimeout(900);
+const fsOn = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen());
+await win.keyboard.press('F11');
+await win.waitForTimeout(900);
+const fsOff = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen());
+check('F11 toggles full screen', fsOn && !fsOff);
+await win.setViewportSize({ width: 1280, height: 860 });
+await win.waitForTimeout(400);
+
+// Quick tools in the title bar
+await win.locator('.quick .qt[data-tool="highlighter"]').click();
+await win.waitForTimeout(250);
+const q1 = await win.evaluate(() => ({ on: window.__app.ann.annotating, tool: window.__app.ann.toolName, pressed: document.querySelector('.qt[data-tool="highlighter"]').classList.contains('on') }));
+await win.locator('.quick .qt[data-tool="eraser"]').click();
+const q2 = await win.evaluate(() => window.__app.ann.toolName);
+await win.locator('.quick .qt[data-tool="pen"]').click();
+const q3 = await win.evaluate(() => window.__app.ann.toolName);
+check('title-bar pen, highlighter and eraser buttons pick the tool', q1.on && q1.tool === 'highlighter' && q1.pressed && q2 === 'eraser' && q3 === 'pen', JSON.stringify([q1, q2, q3]));
+await win.locator('.quick .qt[data-tool="pen"]').click();
+await win.waitForTimeout(250);
+check('clicking the active title-bar tool opens its options', await win.locator('.flyout').isVisible());
+await win.screenshot({ path: path.join(out, '01b-quick-tools.png') });
+await win.keyboard.press('Escape');
+await win.keyboard.press('Escape');
+await win.waitForTimeout(200);
+
 // Hover the right edge: the rail peeks
 await win.mouse.move(1200, 420);
 await win.mouse.move(1232, 430, { steps: 5 });
@@ -151,6 +204,76 @@ await win.keyboard.press('e');
 await stroke(win, [[b.x + 260, b.y + 495], [b.x + 261, b.y + 545]]);
 const inkAfter = (await kinds(win, 1)).filter(x => x === 'ink').length;
 check('partial eraser splits a stroke in two', inkAfter === inkBefore + 1, `${inkBefore} → ${inkAfter}`);
+
+// Cursors
+await win.keyboard.press('p');
+const curPen = await win.evaluate(() => window.__app.ann.layers.get(0).canvas.upperCanvasEl.style.cursor);
+await win.keyboard.press('h');
+const curHl = await win.evaluate(() => window.__app.ann.layers.get(0).canvas.upperCanvasEl.style.cursor);
+check('pen and highlighter show their own cursors', curPen.includes('data:image/svg') && curHl.includes('data:image/svg') && curPen !== curHl, curPen.slice(0, 40));
+
+// Corner snapping: a line drawn near two corners of a rectangle lands exactly on them (page 4)
+await win.evaluate(() => { window.__app.view.page = 4; });
+await win.waitForTimeout(700);
+b = await pageBox(win, 4);
+await win.keyboard.press('s');
+await win.evaluate(() => { window.__app.ann.setTool('shape'); });
+await win.evaluate(() => { window.__inkSettings.shape.kind = 'rect'; });
+await stroke(win, [[b.x + 150, b.y + 150], [b.x + 350, b.y + 300]]);
+await win.evaluate(() => { window.__inkSettings.shape.kind = 'line'; });
+// Start 6 px off the top-left corner, end 7 px off the bottom-right corner
+await win.mouse.move(b.x + 144, b.y + 155);
+await win.waitForTimeout(100);
+const ringShown = await win.evaluate(() => { const l = window.__app.ann.layers.get(3); const c = l.canvas.upperCanvasEl; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n; });
+await stroke(win, [[b.x + 144, b.y + 155], [b.x + 250, b.y + 230], [b.x + 356, b.y + 294]]);
+const snap = await win.evaluate(() => {
+  const objs = window.__app.ann.layers.get(3).canvas.getObjects();
+  const rect = objs.find(o => o.type === 'rect');
+  const line = objs.at(-1);
+  const m = line.calcTransformMatrix();
+  const pts = line.path.slice(0, 2).map(c => { const x = c[1] - line.pathOffset.x, y = c[2] - line.pathOffset.y; return { x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] }; });
+  // Corners of the rectangle's outline (centre of its stroke), where snapping aims.
+  const rm = rect.calcTransformMatrix(), hw = rect.width / 2, hh = rect.height / 2;
+  const r = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([x, y]) => ({ x: rm[0] * x + rm[2] * y + rm[4], y: rm[1] * x + rm[3] * y + rm[5] }));
+  const d = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  return { start: d(pts[0], r[0]), end: d(pts[1], r[2]), type: line.type };
+});
+check('line ends snap onto rectangle corners', ringShown > 0 && snap.start < 0.01 && snap.end < 0.01, `ring px=${ringShown}, off by ${snap.start.toFixed(3)} / ${snap.end.toFixed(3)} pt`);
+await win.evaluate(() => { window.__inkSettings.shape.snap = false; });
+await stroke(win, [[b.x + 144, b.y + 400], [b.x + 300, b.y + 400]]);
+await stroke(win, [[b.x + 146, b.y + 405], [b.x + 250, b.y + 480]]);
+const noSnap = await win.evaluate(() => { const o = window.__app.ann.layers.get(3).canvas.getObjects().at(-1); return o.path[0][1] !== undefined; });
+await win.evaluate(() => { window.__inkSettings.shape.snap = true; window.__inkSettings.shape.kind = 'rect'; });
+check('snapping can be switched off', noSnap);
+
+// Paste a picture from the system clipboard (as after a screenshot), in reading mode
+await win.keyboard.press('Escape');
+await win.keyboard.press('Escape');
+await win.evaluate(() => window.__app.setAnnotating(false));
+// The test borrows the system clipboard; keep the user's text and put it back afterwards.
+const savedClipText = await app.evaluate(async ({ clipboard }) => clipboard.readText().catch(() => ''));
+await app.evaluate(async ({ clipboard, ClipboardItem, nativeImage }, icon) => {
+  const png = new Uint8Array(nativeImage.createFromPath(icon).resize({ width: 120 }).toPNG());
+  await clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]);
+}, path.join(root, 'build', 'icon.png'));
+const before4 = (await counts(win))[3] ?? 0;
+await win.locator('.doc-scroll').focus();
+await win.keyboard.press('Control+v');
+await win.waitForTimeout(800);
+const after4 = await win.evaluate(p => ({ n: (window.__app.ann.snapshot().get(window.__app.view.page - 1) ?? []).length, kinds: (window.__app.ann.snapshot().get(window.__app.view.page - 1) ?? []).map(s => JSON.parse(s).kind), on: window.__app.ann.annotating }), 3);
+check('Ctrl+V pastes a copied picture, even while reading', after4.on && after4.kinds.includes('image') && after4.n === before4 + 1, `objects ${before4} → ${after4.n}`);
+// Image button menu: Paste from clipboard
+await win.mouse.move(1232, 430, { steps: 4 });
+await win.locator('.rail button[title^="Image"]').click();
+await win.waitForTimeout(300);
+const menuItems = await win.locator('.menu .item .ml').allTextContents();
+await win.screenshot({ path: path.join(out, '06b-image-menu.png') });
+await win.locator('.menu .item', { hasText: 'Paste from clipboard' }).click();
+await win.waitForTimeout(800);
+const after4b = await win.evaluate(() => (window.__app.ann.snapshot().get(3) ?? []).length);
+check('image button offers file or clipboard, and pastes', menuItems.join('|') === 'From file…|Paste from clipboard' && after4b === after4.n + 1, menuItems.join(' | '));
+await app.evaluate(async ({ clipboard }, t) => { if (t) await clipboard.writeText(t); else clipboard.clear(); }, savedClipText);
+await win.keyboard.press('Escape');
 
 // Page 3 and zoom
 await win.evaluate(() => { window.__app.view.page = 3; });

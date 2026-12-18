@@ -1,5 +1,5 @@
 // Ink PDF main process: windows, file access, saving, recent files, printing.
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, screen, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, protocol, screen, shell } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -338,7 +338,33 @@ function wireIpc() {
 
   ipcMain.on('win:new', () => createWindow(null));
 
-  ipcMain.handle('theme:set', (e, t: 'system' | 'light' | 'dark') => {
+  ipcMain.handle('win:toggle-fullscreen', e => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (w) w.setFullScreen(!w.isFullScreen());
+  return w?.isFullScreen() ?? false;
+});
+// Images copied in other apps (screenshots, browsers, Office). Electron 45 clipboard API.
+async function clipboardImageItem() {
+  try {
+    for (const item of await clipboard.read()) {
+      const type = item.types.find(t => t.startsWith('image/'));
+      if (type) return { item, type };
+    }
+  } catch {
+    // Unreadable clipboard formats count as no picture.
+  }
+  return null;
+}
+ipcMain.handle('clipboard:image', async () => {
+  const found = await clipboardImageItem();
+  if (!found) return null;
+  const blob = (await found.item.getType(found.type)) as Blob;
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), type: found.type };
+});
+ipcMain.handle('clipboard:has-image', async () => !!(await clipboardImageItem()));
+// Copying annotations clears the system clipboard so an older picture there doesn't win on paste.
+ipcMain.handle('clipboard:clear', () => clipboard.clear());
+ipcMain.handle('theme:set', (e, t: 'system' | 'light' | 'dark') => {
     state.theme = t;
     saveState();
     nativeTheme.themeSource = t;

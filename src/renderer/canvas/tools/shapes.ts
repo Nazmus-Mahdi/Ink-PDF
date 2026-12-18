@@ -1,10 +1,14 @@
 // Line, arrow, rectangle, ellipse and triangle. Shift keeps proportions or 15° angles.
-import { Ellipse, Path, Rect, Triangle, type FabricObject } from 'fabric';
+// With "Snap to corners" on, both ends snap to corners of other shapes, line ends and
+// ellipse edge points within SNAP_PX screen pixels; a ring marks the target.
+import { Ellipse, FabricImage, Path, Point, Rect, Textbox, Triangle, util, type FabricObject } from 'fabric';
 import type { Surface as Board } from '../surface';
 import { toolSettings, type ShapeKind } from '../settings';
 import type { Tool } from '../tool';
 
 type P = { x: number; y: number };
+
+const SNAP_PX = 10;
 
 export class ShapeTool implements Tool {
   readonly name = 'shape' as const;
@@ -22,18 +26,65 @@ export class ShapeTool implements Tool {
     b.clearTop();
   }
 
+  private targets: P[] = [];
+  private snapped: P | null = null;
+
+  /** Returns p moved onto the nearest snap target, and remembers it for the ring. */
+  private snap(p: P): P {
+    this.snapped = null;
+    if (!toolSettings.shape.snap) return p;
+    const r = SNAP_PX / this.board.zoom;
+    let best = r * r;
+    for (const t of this.targets) {
+      const d = (t.x - p.x) ** 2 + (t.y - p.y) ** 2;
+      if (d <= best) { best = d; this.snapped = t; }
+    }
+    return this.snapped ? { x: this.snapped.x, y: this.snapped.y } : p;
+  }
+
+  private ring(ctx: CanvasRenderingContext2D) {
+    if (!this.snapped) return;
+    const z = this.board.zoom;
+    ctx.beginPath();
+    ctx.arc(this.snapped.x, this.snapped.y, 5 / z, 0, Math.PI * 2);
+    ctx.lineWidth = 1.5 / z;
+    ctx.strokeStyle = '#0f6cbd';
+    ctx.fillStyle = 'rgba(15,108,189,0.18)';
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  hover(p: P) {
+    if (!toolSettings.shape.snap) return;
+    this.targets = snapTargets(this.board.canvas.getObjects());
+    this.snap(p);
+    const ctx = this.board.topContext();
+    this.ring(ctx);
+    ctx.restore();
+  }
+
+  leave() {
+    if (!this.start) this.board.clearTop();
+  }
+
   down(e: PointerEvent, p: P) {
-    this.start = { x: p.x, y: p.y };
-    this.end = { x: p.x, y: p.y };
+    this.targets = snapTargets(this.board.canvas.getObjects());
+    const a = this.snap(p);
+    this.start = a;
+    this.end = { ...a };
     this.shift = e.shiftKey;
   }
 
   move(e: PointerEvent, pts: P[]) {
     if (!this.start) return;
     this.shift = e.shiftKey;
-    this.end = constrain(toolSettings.shape.kind, this.start, pts[pts.length - 1], this.shift);
+    const kind = toolSettings.shape.kind;
+    const raw = pts[pts.length - 1];
+    const snapped = this.snap(raw);
+    this.end = this.snapped ? snapped : constrain(kind, this.start, raw, this.shift);
     const ctx = this.board.topContext();
-    drawPreview(ctx, toolSettings.shape.kind, this.start, this.end, this.board.zoom);
+    drawPreview(ctx, kind, this.start, this.end, this.board.zoom);
+    this.ring(ctx);
     ctx.restore();
   }
 
@@ -47,6 +98,33 @@ export class ShapeTool implements Tool {
     this.board.canvas.add(obj);
     this.board.commit();
   }
+}
+
+/** Snap targets in scene units: corners and vertices of shapes, pictures and text boxes, line ends. */
+export function snapTargets(objs: FabricObject[]): P[] {
+  const out: P[] = [];
+  for (const o of objs) {
+    if (!o.visible) continue;
+    const m = o.calcTransformMatrix();
+    const at = (x: number, y: number) => {
+      const q = util.transformPoint(new Point(x, y), m);
+      out.push({ x: q.x, y: q.y });
+    };
+    const w = (o.width ?? 0) / 2, h = (o.height ?? 0) / 2;
+    if (o instanceof Rect || o instanceof FabricImage || o instanceof Textbox) {
+      at(-w, -h); at(w, -h); at(w, h); at(-w, h);
+    } else if (o instanceof Triangle) {
+      at(0, -h); at(w, h); at(-w, h);
+    } else if (o instanceof Ellipse) {
+      at(-o.rx, 0); at(o.rx, 0); at(0, -o.ry); at(0, o.ry);
+    } else if (o instanceof Path && (o as any).kind === 'shape') {
+      // Lines are "M a L b"; arrows start the same way, then draw the head.
+      const cmds = o.path as any[];
+      const off = o.pathOffset;
+      for (const c of cmds.slice(0, 2)) at(c[1] - off.x, c[2] - off.y);
+    }
+  }
+  return out;
 }
 
 function constrain(kind: ShapeKind, a: P, b: P, shift: boolean): P {

@@ -87,7 +87,9 @@ input, textarea { user-select: text; }
   position: relative;
   flex: none;
   height: 44px;
-  display: flex;
+  /* Three columns: the middle stays centred while there is room and is never overlapped. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
   gap: 8px;
   padding-left: 10px;
@@ -95,9 +97,11 @@ input, textarea { user-select: text; }
   -webkit-app-region: drag;
 }
 .titlebar button, .titlebar input, .titlebar .pill { -webkit-app-region: no-drag; }
-.tb-left { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1 1 0; }
-.tb-right { display: flex; align-items: center; gap: 2px; flex: 1 1 0; justify-content: flex-end; min-width: 0; }
-.tb-center { position: absolute; left: 50%; top: 0; height: 44px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; }
+.tb-left { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.tb-right { display: flex; align-items: center; gap: 2px; justify-content: flex-end; }
+.tb-right > .tb:first-child { margin-left: 10px; }
+.tb-center { height: 44px; display: flex; align-items: center; gap: 2px; }
+.no-doc .tb-center { visibility: hidden; }
 .wco { flex: none; width: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px))); min-width: 138px; }
 .logo { width: 20px; height: 20px; margin: 0 6px 0 2px; flex: none; }
 .logo svg { width: 20px; height: 20px; }
@@ -128,17 +132,35 @@ input, textarea { user-select: text; }
 .zoom-btn:hover { background: var(--hover); }
 .zoom-btn svg { color: var(--text-2); }
 
+.annot-group {
+  display: flex; align-items: center; height: 32px; margin: 0 4px;
+  border: 1px solid var(--stroke-2); border-radius: var(--r);
+  background: var(--card); box-shadow: var(--shadow-1); overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+.quick { display: flex; align-items: center; padding: 0 2px; border-right: 1px solid var(--stroke-2); height: 100%; }
+.qt {
+  position: relative; display: grid; place-items: center;
+  width: 32px; height: 26px; padding: 0; border: 0; border-radius: var(--r-s);
+  background: transparent; color: var(--text); transition: background 0.1s, color 0.1s;
+}
+.qt:hover { background: var(--hover); }
+.qt.on { background: var(--accent-soft); color: var(--accent); }
+.qt .ind { position: absolute; right: 5px; bottom: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 1.5px var(--card); }
 .annot-btn {
   display: inline-flex; align-items: center; gap: 7px;
-  height: 32px; margin: 0 4px; padding: 0 13px 0 11px;
-  border: 1px solid var(--stroke-2); border-radius: var(--r);
-  background: var(--card); color: var(--text);
-  box-shadow: var(--shadow-1);
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
+  height: 100%; padding: 0 13px 0 11px; border: 0;
+  background: transparent; color: var(--text);
+  transition: background 0.12s, color 0.12s;
 }
 .annot-btn:hover { background: var(--layer); }
-.annot-btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.annot-btn.on { background: var(--accent); color: var(--accent-text); }
 .annot-btn.on:hover { background: var(--accent-hover); }
+/* Narrow windows: keep the tools, drop the word. */
+@media (max-width: 1120px) { .annot-btn span { display: none; } .annot-btn { padding: 0 9px; } }
+/* Fit and rotate stay in the zoom and More menus. */
+@media (max-width: 960px) { .tb-center .tb.opt, .tb-center .tsep.opt { display: none; } }
+@media (max-width: 760px) { .quick { display: none; } }
 
 /* ================================================================ body layout */
 

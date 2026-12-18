@@ -40,8 +40,13 @@ export class DocViewer {
     this.task = pdfjsLib.getDocument({ data, password, ...PDF_DATA, enableHWA: true } as any);
     const doc = await this.task.promise;
     this.doc = doc;
+    // pdf.js ignores a scale set before its pages are laid out, which left the
+    // internal scale at 0 (zoom-in then jumped to 10%). Set it on 'pagesinit'.
+    const ready = new Promise<void>(res => this.eventBus.on('pagesinit', () => res(), { once: true }));
     this.viewer.setDocument(doc);
     this.linkService.setDocument(doc, null);
+    await ready;
+    this.viewer.currentScaleValue = 'auto';
     return doc;
   }
 
