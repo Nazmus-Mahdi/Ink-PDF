@@ -24,6 +24,13 @@ export interface InkContent {
   base: Uint8Array;
   pages: Record<number, string[]>;
   found: number;
+  /** Present when the file is an Ink PDF infinite canvas (its page is only an export). */
+  canvas?: CanvasMeta;
+}
+
+export interface CanvasMeta {
+  bg: 'blank' | 'grid' | 'dotted';
+  view?: { x: number; y: number; z: number };
 }
 
 function indexOfBytes(hay: Uint8Array, needle: string): number {
@@ -43,10 +50,12 @@ export async function readInk(bytes: Uint8Array, password?: string): Promise<Ink
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true, password } as any);
   const raw = doc.catalog.lookup(PDFName.of(DATA));
   let pages: Record<number, string[]> = {};
+  let canvas: CanvasMeta | undefined;
   if (raw instanceof PDFRawStream) {
     try {
       const json = JSON.parse(new TextDecoder().decode(decodePDFRawStream(raw).decode()));
       if (json && typeof json.pages === 'object') pages = json.pages;
+      if (json?.canvas && typeof json.canvas === 'object') canvas = json.canvas;
     } catch {
       pages = {};
     }
@@ -71,7 +80,7 @@ export async function readInk(bytes: Uint8Array, password?: string): Promise<Ink
   if (dataRef instanceof PDFRef) doc.context.delete(dataRef);
   doc.catalog.delete(PDFName.of(DATA));
   const base = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
-  return { base, pages, found };
+  return { base, pages, found, canvas };
 }
 
 export interface WriteInput {
@@ -81,10 +90,12 @@ export interface WriteInput {
   transforms: Map<number, Mat>;
   password?: string;
   onProgress?: (done: number, total: number) => void;
+  /** Extra fields stored with the editable data (an infinite canvas stores its background and view). */
+  meta?: Record<string, unknown>;
 }
 
 /** Returns the base document with the annotations added. */
-export async function writeInk({ base, pages, transforms, password, onProgress }: WriteInput): Promise<Uint8Array> {
+export async function writeInk({ base, pages, transforms, password, onProgress, meta }: WriteInput): Promise<Uint8Array> {
   const doc = await PDFDocument.load(base, { updateMetadata: false, ignoreEncryption: true, password } as any);
   const pdfPages = doc.getPages();
   const total = [...pages.values()].reduce((s, l) => s + l.length, 0);
@@ -104,8 +115,8 @@ export async function writeInk({ base, pages, transforms, password, onProgress }
       onProgress?.(++done, total);
     }
   }
-  if (Object.keys(stored).length) {
-    const payload = JSON.stringify({ v: 1, app: 'Ink PDF', pages: stored });
+  if (Object.keys(stored).length || meta) {
+    const payload = JSON.stringify({ v: 1, app: 'Ink PDF', pages: stored, ...meta });
     doc.catalog.set(PDFName.of(DATA), doc.context.register(doc.context.flateStream(payload)));
   }
   return doc.save({ useObjectStreams: false, updateFieldAppearances: false });

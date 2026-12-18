@@ -13,6 +13,8 @@ export class Sidebar {
   private io: IntersectionObserver | null = null;
   private rendered = new Set<number>();
   private gen = 0;
+  /** Right-click on a page thumbnail (page index, pointer position). */
+  onPageMenu: ((i: number, x: number, y: number) => void) | null = null;
 
   constructor(private view: DocViewer) {
     this.el = h('aside', { class: 'sidebar', 'aria-label': 'Pages and outline' });
@@ -80,6 +82,10 @@ export class Sidebar {
           this.view.page = i + 1;
         },
       }, frame, h('span', { class: 'thumb-n' }, String(i + 1)));
+      b.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        this.onPageMenu?.(i, e.clientX, e.clientY);
+      });
       this.thumbs.push(b);
       list.append(b);
       this.io.observe(b);

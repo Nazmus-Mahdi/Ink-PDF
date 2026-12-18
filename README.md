@@ -10,7 +10,7 @@ A clean PDF reader for Windows with annotation tools that stay out of the way un
 
 ## 1. Install
 
-1. Download `Ink-PDF-Setup-1.0.1.exe` from the repository's **Releases** page, or build it (section 5).
+1. Download `Ink-PDF-Setup-1.0.2.exe` from the repository's **Releases** page, or build it (section 5).
 2. Run it.
 3. Windows SmartScreen may warn, because the installer is not signed. Click **More info**, then **Run anyway**.
 4. Choose the install folder (the default is your user folder, so no admin rights are needed).
@@ -28,6 +28,8 @@ PDFs you open in Edge from the web are not affected.
 | Task | How |
 |---|---|
 | Open a PDF | Ctrl+O, drag a file onto the window, or pick from Recent |
+| New PDF | **New PDF** on the start screen, More → New PDF, or Ctrl+Shift+N. Pick **Pages** (A4, Letter, A5, Legal; portrait or landscape; blank, lined, grid or dotted; up to 500 pages) or **Infinite canvas** (blank, dotted or grid) |
+| Add or remove pages | More → Insert page… / Delete this page, or right-click a page in the sidebar. The new page matches the current page's size unless you pick another. A toast offers Undo |
 | Find text | Ctrl+F, then Enter / Shift+Enter or F3 |
 | Zoom | Ctrl+wheel, Ctrl+= / Ctrl+-, Ctrl+0 to reset, or the zoom menu |
 | Fit page / fit width | The ↕ / ↔ button (it shows what it will do next) |
@@ -35,8 +37,9 @@ PDFs you open in Edge from the web are not affected.
 | Full screen | F11, or More → Full screen |
 | Go to page | Ctrl+G, or type in the page box |
 | Pages and contents | The sidebar button at the top left |
-| Start annotating | A, the **Annotate** button, the pen / highlighter / eraser buttons in the top bar, or hover the right edge |
-| Tool options | Click the active tool again (rail or top bar), or right-click any tool |
+| Start annotating | A or the **Annotate** button (shows the tool rail), or hover the right edge |
+| Quick pen / highlighter / eraser | The three buttons in the top bar, or P / H / E. These draw without opening the side rail. Esc or the Annotate button stops drawing |
+| Tool options | Click the active tool again (the options drop down under a top-bar button), or right-click any tool |
 | Save / save a copy | Ctrl+S / Ctrl+Shift+S |
 | Print | Ctrl+P |
 | All shortcuts | F1 |
@@ -59,6 +62,13 @@ Selected items show a small bar with Edit (equations and graphs), colour, duplic
 
 Touch: one finger scrolls, pen and mouse draw. Space or the middle mouse button pans.
 
+### Infinite canvas
+
+- A canvas opens with the tools out. The wheel pans (Shift+wheel sideways), Ctrl+wheel zooms, Ctrl+0 fits the drawing. In reading mode (Esc), drag the empty canvas to move around.
+- More → Background switches between blank, dotted and grid.
+- Saving writes **one PDF page that fits the drawing plus a 24 pt margin**, with the same background. Other readers see that page. Ink PDF reopens the file as an editable canvas, at the same view.
+- A new document has no file yet: the first Ctrl+S asks where to save (it starts in Documents).
+
 ## 3. How saving works
 
 1. Ctrl+S writes to a temporary file, then replaces the original in one step.
@@ -71,7 +81,8 @@ Touch: one finger scrolls, pen and mouse draw. Space or the middle mouse button 
 - Text boxes, equations, graphs and images are saved as image stamps. Other readers show them sharp (600 dpi; pictures keep their own resolution if it is lower) but cannot edit their text.
 - If you change an Ink PDF annotation in another app, Ink PDF restores its own copy the next time you save in Ink PDF.
 - Password-protected PDFs open, but are saved without the password.
-- There is no Read Aloud.
+- There is no Read Aloud. Pages cannot be reordered yet (insert and delete work).
+- Very large canvas drawings (over about 5 m a side) use the PDF UserUnit setting; a few old readers ignore it and show them smaller.
 
 ## 5. Build from source
 
@@ -87,7 +98,7 @@ npm start
 | Command | Does |
 |---|---|
 | `npm run typecheck` | TypeScript check |
-| `npm test` | End-to-end test of the real app (42 checks; it borrows the clipboard and restores your text) |
+| `npm test` | End-to-end test of the real app (59 checks; it borrows the clipboard and restores your text) |
 | `npm run dist` | Builds `release\Ink-PDF-Setup-<version>.exe` |
 | `node tools/make-icons.mjs` | Rebuilds `build\icon.png` and `build\icon.ico` |
 | `node tools/check-dpi.mjs <file.pdf>` | Shows the resolution of saved image stamps |

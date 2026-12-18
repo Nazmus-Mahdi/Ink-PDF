@@ -6,6 +6,9 @@ import {
   ArrowRight,
   ArrowUpToLine,
   ClipboardPaste,
+  FilePlus,
+  FileMinus,
+  Infinity as InfinityIcon,
   FileImage,
   Fullscreen,
   MoveVertical,
@@ -68,6 +71,10 @@ import {
 } from 'lucide';
 
 const ICONS: Record<string, IconNode> = {
+  newPdf: FilePlus,
+  pageAdd: FilePlus,
+  pageRemove: FileMinus,
+  canvas: InfinityIcon,
   archive: Archive,
   back: ArrowDownToLine,
   arrow: ArrowRight,

@@ -48,7 +48,11 @@ export class Rail {
   private hideTimer: number | undefined;
   private showTimer: number | undefined;
   private flyoutFor: ToolName | null = null;
+  /** Where the options flyout hangs: next to the rail (null) or under a title-bar button. */
+  private flyoutAnchor: HTMLElement | null = null;
   enabled = false;
+  /** Annotating from the title-bar quick tools: the rail stays out of the way (hover still shows it). */
+  quiet = false;
 
   constructor(private stage: HTMLElement, private ann: Annotations, private actions: RailActions) {
     this.el = h('div', { class: 'rail', role: 'toolbar', 'aria-label': 'Annotation tools', 'aria-orientation': 'vertical' });
@@ -92,8 +96,11 @@ export class Rail {
     ann.on('history', () => this.refreshHistory());
     ann.on('selection', () => this.renderSelbar());
     ann.on('mode', (on: boolean) => {
-      this.setState(on ? 'active' : this.state === 'active' ? 'hidden' : this.state);
-      if (!on) this.closeFlyout();
+      this.setState(on ? (this.quiet ? 'hidden' : 'active') : this.state === 'active' ? 'hidden' : this.state);
+      if (!on) {
+        this.closeFlyout();
+        this.quiet = false;
+      }
       this.refresh();
     });
 
@@ -115,13 +122,14 @@ export class Rail {
   quickButtons(names: ToolName[]) {
     return names.map(n => {
       const t = TOOLS.find(x => x.name === n)!;
-      const b = h('button', { type: 'button', class: 'qt', title: `${t.label} (${t.key})`, 'aria-label': t.label, 'aria-pressed': 'false', onclick: () => this.onTool(n) }, icon(t.icon, 18));
+      const b = h('button', { type: 'button', class: 'qt', title: `${t.label} (${t.key}) · click again for options`, 'aria-label': t.label, 'aria-pressed': 'false', onclick: () => this.onQuick(n) }, icon(t.icon, 18));
       b.dataset.tool = n;
       if (n !== 'eraser') b.append(h('span', { class: 'ind' }));
       b.addEventListener('contextmenu', e => {
         e.preventDefault();
+        if (!this.ann.annotating) this.quiet = true;
         this.actions.activate(n);
-        this.openFlyout(n);
+        this.openFlyout(n, b);
       });
       this.quick.set(n, b);
       this.refresh();
@@ -187,12 +195,34 @@ export class Rail {
   private onTool(name: ToolName) {
     const current = this.ann.annotating && this.ann.toolName === name;
     if (current) {
-      if (this.flyoutFor === name) this.closeFlyout();
+      if (this.flyoutFor === name && !this.flyoutAnchor) this.closeFlyout();
       else this.openFlyout(name);
       return;
     }
+    const wasOpen = !!this.flyoutFor;
     this.actions.activate(name);
-    if (this.flyoutFor) this.openFlyout(name);
+    this.showFull(); // a tool picked on the rail keeps the rail open
+    if (wasOpen) this.openFlyout(name);
+  }
+
+  /** Title-bar quick tool: draw without the rail; a second click shows its options under the button. */
+  private onQuick(name: ToolName) {
+    const b = this.quick.get(name)!;
+    if (this.ann.annotating && this.ann.toolName === name) {
+      if (this.flyoutFor === name && this.flyoutAnchor === b) this.closeFlyout();
+      else this.openFlyout(name, b);
+      return;
+    }
+    const wasOpen = !!this.flyoutFor;
+    if (!this.ann.annotating) this.quiet = true;
+    this.actions.activate(name);
+    if (wasOpen) this.openFlyout(name, b);
+  }
+
+  /** Shows the full rail (Annotate button, or a tool picked on the rail). */
+  showFull() {
+    this.quiet = false;
+    if (this.ann.annotating) this.setState('active');
   }
 
   refresh() {
@@ -213,8 +243,9 @@ export class Rail {
 
   // ---------------------------------------------------------------- tool options flyout
 
-  openFlyout(name: ToolName) {
+  openFlyout(name: ToolName, anchor: HTMLElement | null = null) {
     this.flyoutFor = name;
+    this.flyoutAnchor = anchor;
     this.renderFlyout();
     this.flyout.hidden = false;
     this.positionFlyout();
@@ -222,10 +253,25 @@ export class Rail {
 
   closeFlyout() {
     this.flyoutFor = null;
+    this.flyoutAnchor = null;
     this.flyout.hidden = true;
   }
 
   private positionFlyout() {
+    if (this.flyoutAnchor) {
+      // Under the title-bar button, kept inside the stage.
+      const sr = this.stage.getBoundingClientRect();
+      const ar = this.flyoutAnchor.getBoundingClientRect();
+      const fw = this.flyout.offsetWidth;
+      const left = Math.max(8, Math.min(ar.left + ar.width / 2 - fw / 2 - sr.left, sr.width - fw - 8));
+      this.flyout.style.top = '8px';
+      this.flyout.style.left = left + 'px';
+      this.flyout.style.right = 'auto';
+      this.flyout.classList.add('from-top');
+      return;
+    }
+    this.flyout.style.left = 'auto';
+    this.flyout.classList.remove('from-top');
     const b = this.buttons.get(this.flyoutFor!);
     if (!b) return;
     const sr = this.stage.getBoundingClientRect();

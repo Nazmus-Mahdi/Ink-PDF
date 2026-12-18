@@ -1,7 +1,8 @@
-// Owns the per-page layers, the active tool, selection, clipboard and one undo history for the document.
+// Owns the per-page layers (or the one layer of an infinite canvas), the active tool, selection, clipboard and one undo history for the document.
 import type { FabricObject } from 'fabric';
 import { Emitter } from '../core/emitter';
 import type { DocViewer } from '../pdf/viewer';
+import type { CanvasView } from './canvasView';
 import { invert, mul, PageLayer, type LayerHost, type Mat } from './layer';
 import { toolSettings } from './settings';
 import type { ToolName } from './tool';
@@ -32,6 +33,8 @@ export class Annotations extends Emitter implements LayerHost {
   spaceDown = false;
   active: PageLayer | null = null;
   generation = 0;
+  /** Set while an infinite canvas is open: one layer (index 0) driven by its camera. */
+  private canvasView: CanvasView | null = null;
 
   constructor(private view: DocViewer) {
     super();
@@ -48,7 +51,7 @@ export class Annotations extends Emitter implements LayerHost {
   // ---------------------------------------------------------------- document lifecycle
 
   /** Resets for a new document, with the annotations read from its file. */
-  reset(pages: Record<number, string[]> = {}) {
+  reset(pages: Record<number, string[]> = {}, canvas: CanvasView | null = null) {
     for (const l of this.layers.values()) l.dispose();
     this.layers.clear();
     this.creating.clear();
@@ -59,6 +62,11 @@ export class Annotations extends Emitter implements LayerHost {
     this.visible.clear();
     this.active = null;
     this.io?.disconnect();
+    this.canvasView = canvas;
+    if (canvas) {
+      this.visible.add(0);
+      canvas.onChange(() => this.queueGeometry());
+    }
     this.generation++;
     this.emit('history');
     this.emit('selection');
@@ -90,7 +98,17 @@ export class Annotations extends Emitter implements LayerHost {
 
   // ---------------------------------------------------------------- layers
 
+  get isCanvas() {
+    return !!this.canvasView;
+  }
+
+  /** The scrolling area or the canvas: what the user sees through. */
+  private get viewportEl(): HTMLElement {
+    return this.canvasView?.host ?? this.view.container;
+  }
+
   private observePages() {
+    if (this.canvasView) return;
     this.io?.disconnect();
     this.io = new IntersectionObserver(entries => {
       for (const e of entries) {
@@ -119,6 +137,7 @@ export class Annotations extends Emitter implements LayerHost {
   }
 
   private onRendered(i: number) {
+    if (this.canvasView) return;
     const l = this.layers.get(i);
     if (l) {
       this.attach(l);
@@ -134,11 +153,14 @@ export class Annotations extends Emitter implements LayerHost {
     if (p) return p;
     const gen = this.generation;
     p = (async () => {
-      const doc = this.view.doc;
-      if (!doc) return null;
-      const page = await doc.getPage(i + 1);
-      if (gen !== this.generation) return null;
-      const base = page.getViewport({ scale: 1 }).transform as Mat;
+      let base: Mat = [1, 0, 0, 1, 0, 0];
+      if (!this.canvasView) {
+        const doc = this.view.doc;
+        if (!doc) return null;
+        const page = await doc.getPage(i + 1);
+        if (gen !== this.generation) return null;
+        base = page.getViewport({ scale: 1 }).transform as Mat;
+      }
       this.bases.set(i, base);
       const layer = new PageLayer(i, this, base);
       await layer.load(this.model.get(i) ?? []);
@@ -159,6 +181,10 @@ export class Annotations extends Emitter implements LayerHost {
   }
 
   private attach(l: PageLayer) {
+    if (this.canvasView) {
+      if (l.el.parentElement !== this.canvasView.host) this.canvasView.host.append(l.el);
+      return;
+    }
     const div = this.view.pageView(l.index)?.div as HTMLElement | undefined;
     if (div && l.el.parentElement !== div) div.append(l.el);
   }
@@ -180,6 +206,11 @@ export class Annotations extends Emitter implements LayerHost {
   }
 
   private updateGeometry(l: PageLayer) {
+    const cv = this.canvasView;
+    if (cv) {
+      l.setGeometry(cv.width, cv.height, cv.matrix);
+      return;
+    }
     const pv = this.view.pageView(l.index);
     if (!pv?.viewport) return;
     const vp = pv.viewport;
@@ -191,6 +222,7 @@ export class Annotations extends Emitter implements LayerHost {
   async baseTransform(i: number): Promise<Mat> {
     const b = this.bases.get(i);
     if (b) return b;
+    if (this.canvasView) return [1, 0, 0, 1, 0, 0];
     const page = await this.view.doc!.getPage(i + 1);
     return page.getViewport({ scale: 1 }).transform as Mat;
   }
@@ -249,7 +281,8 @@ export class Annotations extends Emitter implements LayerHost {
   }
 
   scrollBy(dx: number, dy: number) {
-    this.view.container.scrollBy(dx, dy);
+    if (this.canvasView) this.canvasView.pan(dx, dy);
+    else this.view.container.scrollBy(dx, dy);
   }
 
   // ---------------------------------------------------------------- history
@@ -279,7 +312,7 @@ export class Annotations extends Emitter implements LayerHost {
     const l = this.layers.get(page);
     if (l) await l.restore(list);
     else this.model.set(page, list);
-    if (this.visible.has(page) === false) this.view.page = page + 1;
+    if (!this.canvasView && !this.visible.has(page)) this.view.page = page + 1;
     this.emit('history');
     this.emit('change');
   }
@@ -346,12 +379,12 @@ export class Annotations extends Emitter implements LayerHost {
 
   /** The layer of the page most in view. */
   async currentLayer(): Promise<PageLayer | null> {
-    return this.ensureLayer(this.view.page - 1);
+    return this.ensureLayer(this.canvasView ? 0 : this.view.page - 1);
   }
 
   /** Scene point at the centre of the visible part of a page. */
   visibleCenter(l: PageLayer) {
-    const cr = this.view.container.getBoundingClientRect();
+    const cr = this.viewportEl.getBoundingClientRect();
     const pr = l.el.getBoundingClientRect();
     const x0 = Math.max(cr.left, pr.left), x1 = Math.min(cr.right, pr.right);
     const y0 = Math.max(cr.top, pr.top), y1 = Math.min(cr.bottom, pr.bottom);

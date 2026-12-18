@@ -8,7 +8,11 @@ import { loadToolSettings, toolSettings, saveToolSettings } from './canvas/setti
 import type { ToolName } from './canvas/tool';
 import { makeGraph } from './math/graph';
 import { makeEquation } from './math/latex';
-import { readInk, writeInk } from './pdf/pdfio';
+import { PDFDocument } from '@cantoo/pdf-lib';
+import { CanvasView, type CanvasBg } from './canvas/canvasView';
+import { readInk, writeInk, type CanvasMeta } from './pdf/pdfio';
+import { CELL, displayedSize, drawTemplate, insertPage, makePagesPdf, setUserUnit, sizeFromChoice, type NewDocSpec } from './pdf/templates';
+import { insertPageDialog, newDocDialog } from './ui/pageDialogs';
 import { pdfjsLib } from './pdf/pdfjs';
 import { DocViewer } from './pdf/viewer';
 import { clear, h, icon } from './ui/dom';
@@ -33,6 +37,9 @@ interface OpenDoc {
   hadInk: boolean;
 }
 
+/** Blank space around an infinite canvas drawing when it is saved as a page. */
+const CANVAS_MARGIN = 24;
+
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 
 export class App {
@@ -44,6 +51,8 @@ export class App {
   private ann!: Annotations;
   private rail!: Rail;
   private sidebar!: Sidebar;
+  /** Set while the document is an infinite canvas. */
+  private canvas: CanvasView | null = null;
   private el = {} as {
     titlebar: HTMLElement;
     name: HTMLElement;
@@ -78,6 +87,7 @@ export class App {
     this.ann = new Annotations(this.view);
     this.sidebar = new Sidebar(this.view);
     this.el.stage.before(this.sidebar.el);
+    this.sidebar.onPageMenu = (i, x, y) => this.pageMenu(i + 1, x, y);
     this.rail = new Rail(this.el.stage, this.ann, {
       equation: () => void this.insertEquation(),
       graph: () => void this.insertGraph(),
@@ -93,6 +103,7 @@ export class App {
     const init = await api.initial();
     this.root.classList.toggle('dev', !!init.dev);
     if (init.file) await this.openPath(init.file);
+    else if (init.newDoc) await this.newDocument(init.newDoc as NewDocSpec);
     else await this.showStart();
   }
 
@@ -104,7 +115,7 @@ export class App {
 
     const logo = h('div', { class: 'logo', 'aria-hidden': 'true' });
     logo.innerHTML = LOGO_SVG;
-    this.el.sideBtn = tb('sidebar', 'Pages and contents', () => this.toggleSidebar(), 'doc-only');
+    this.el.sideBtn = tb('sidebar', 'Pages and contents', () => this.toggleSidebar(), 'doc-only pdf-only');
     this.el.name = h('span', { class: 'docname' }, 'Ink PDF');
     this.el.state = h('span', { class: 'docstate' });
 
@@ -126,20 +137,20 @@ export class App {
     });
     this.el.zoomBtn = h('button', { type: 'button', class: 'zoom-btn', title: 'Zoom options', onclick: () => this.zoomMenu() }, h('span', {}, '100%'), icon('chevronDown', 14));
     this.el.center = h('div', { class: 'tb-center doc-only' },
-      h('div', { class: 'pill' }, this.el.pageIn, this.el.pageCount),
-      h('div', { class: 'tsep' }),
-      tb('zoomOut', 'Zoom out (Ctrl+−)', () => this.view.zoomOut()),
+      h('div', { class: 'pill pdf-only' }, this.el.pageIn, this.el.pageCount),
+      h('div', { class: 'tsep pdf-only' }),
+      tb('zoomOut', 'Zoom out (Ctrl+−)', () => this.zoomBy(-1)),
       this.el.zoomBtn,
-      tb('zoomIn', 'Zoom in (Ctrl++)', () => this.view.zoomIn()),
+      tb('zoomIn', 'Zoom in (Ctrl++)', () => this.zoomBy(1)),
       h('div', { class: 'tsep opt' }),
       (this.el.fitBtn = tb('fitPage', 'Fit to page', () => this.toggleFit(), 'opt')),
-      tb('rotateRight', 'Rotate page clockwise', () => this.view.rotate(90), 'opt'),
+      tb('rotateRight', 'Rotate page clockwise', () => this.view.rotate(90), 'opt pdf-only'),
     );
 
-    this.el.searchBtn = tb('search', 'Find (Ctrl+F)', () => this.openFind(), 'doc-only');
+    this.el.searchBtn = tb('search', 'Find (Ctrl+F)', () => this.openFind(), 'doc-only pdf-only');
     // Pen, highlighter and eraser are one click away; they share a group with Annotate.
     this.el.quick = h('div', { class: 'quick', role: 'group', 'aria-label': 'Quick tools' });
-    this.el.annotBtn = h('button', { type: 'button', class: 'annot-btn', title: 'Annotate (A)', 'aria-pressed': 'false', onclick: () => this.setAnnotating(!this.ann.annotating) }, icon('annotate', 17), h('span', {}, 'Annotate'));
+    this.el.annotBtn = h('button', { type: 'button', class: 'annot-btn', title: 'Annotate (A)', 'aria-pressed': 'false', onclick: () => this.toggleAnnotate() }, icon('annotate', 17), h('span', {}, 'Annotate'));
     this.el.saveBtn = tb('save', 'Save (Ctrl+S)', () => void this.save(), 'doc-only');
     this.el.more = tb('more', 'More options', () => this.moreMenu());
 
@@ -181,6 +192,7 @@ export class App {
           h('p', {}, 'Read comfortably. Annotate when you need to.'),
           h('div', { class: 'start-actions' },
             h('button', { type: 'button', class: 'btn primary lg', onclick: () => void this.openDialog() }, icon('folderOpen', 18), 'Open PDF'),
+            h('button', { type: 'button', class: 'btn lg', onclick: () => void this.newDocDialog() }, icon('newPdf', 18), 'New PDF'),
           ),
           h('p', { class: 'start-hint' }, 'or drop a PDF anywhere in this window'),
         ),
@@ -259,6 +271,7 @@ export class App {
       for (;;) {
         try {
           ink = await readInk(bytes, password);
+          if (ink.canvas) break;
           // Reset before opening: open() resolves after 'pagesinit', which starts the page observer.
           this.ann.reset(ink.pages);
           await this.view.open(ink.base.slice(), password);
@@ -275,20 +288,8 @@ export class App {
         }
       }
       this.doc = { path: file.path, name: file.name, base: ink.base, password, hadInk: ink.found > 0 || Object.keys(ink.pages).length > 0 };
-      this.setAnnotating(false);
-      this.setDirty(false);
-      this.root.classList.remove('no-doc');
-      this.el.start.hidden = true;
-      this.el.name.textContent = file.name;
-      this.el.name.title = file.path;
-      api.setTitle(`${file.name} – Ink PDF`);
-      this.rail.enabled = true;
-      const doc = this.view.doc!;
-      (doc.annotationStorage as any).onSetModified = () => this.setDirty(true);
-      this.el.pageCount.textContent = `/ ${doc.numPages}`;
-      this.el.pageIn.value = '1';
-      if (this.root.classList.contains('side-open')) this.sidebar.build();
-      this.el.container.focus();
+      if (ink.canvas) await this.enterCanvas(ink.pages[0] ?? [], ink.canvas);
+      this.showDoc();
     } catch (err: any) {
       if (err?.message !== 'cancelled') {
         await showDialog({
@@ -304,6 +305,240 @@ export class App {
     }
   }
 
+  /** Title bar, rail and panels for the document that was just loaded. */
+  private showDoc() {
+    const d = this.doc!;
+    this.setDirty(false);
+    this.root.classList.remove('no-doc');
+    this.el.start.hidden = true;
+    this.el.name.textContent = d.name;
+    this.el.name.title = d.path || 'Not saved yet';
+    api.setTitle(`${d.name} – Ink PDF`);
+    this.rail.enabled = true;
+    if (this.canvas) {
+      // A canvas is for drawing: it opens with the tools out.
+      this.rail.quiet = false;
+      this.setAnnotating(true);
+      this.updateZoomLabel();
+      this.updateFitBtn();
+      this.canvas.host.focus();
+      return;
+    }
+    this.setAnnotating(false);
+    this.afterPdfOpen();
+    this.el.pageIn.value = '1';
+    this.el.container.focus();
+  }
+
+  private afterPdfOpen() {
+    const doc = this.view.doc!;
+    (doc.annotationStorage as any).onSetModified = () => this.setDirty(true);
+    this.el.pageCount.textContent = `/ ${doc.numPages}`;
+    if (this.root.classList.contains('side-open')) this.sidebar.build();
+  }
+
+  // ================================================================== new documents
+
+  async newDocDialog() {
+    const spec = await newDocDialog();
+    if (!spec) return;
+    // A window holds one document: a new one gets its own window when this one is busy.
+    if (this.doc) api.newWindow(spec);
+    else await this.newDocument(spec);
+  }
+
+  async newDocument(spec: NewDocSpec) {
+    if (this.busy || this.doc) return;
+    this.busy = true;
+    try {
+      if (spec.kind === 'canvas') {
+        this.doc = { path: '', name: 'Untitled canvas', base: new Uint8Array(), hadInk: false };
+        await this.enterCanvas([], { bg: spec.template });
+      } else {
+        const bytes = await makePagesPdf(spec);
+        this.ann.reset({});
+        await this.view.open(bytes.slice());
+        this.doc = { path: '', name: 'Untitled', base: bytes, hadInk: false };
+      }
+      this.showDoc();
+    } catch (err) {
+      this.doc = null;
+      await showDialog({ title: 'Couldn’t create the PDF', body: h('p', { class: 'msg' }, friendlyError(err)), actions: [{ id: 'ok', label: 'OK', primary: true }] });
+      await this.showStart();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // ================================================================== infinite canvas
+
+  private async enterCanvas(objects: string[], meta: CanvasMeta) {
+    this.canvas?.dispose();
+    const cv = new CanvasView();
+    cv.setBackground(meta.bg ?? 'dotted');
+    this.el.container.after(cv.host);
+    this.canvas = cv;
+    this.root.classList.add('is-canvas');
+    cv.onChange(() => {
+      this.updateZoomLabel();
+      this.rail.positionSelbar();
+    });
+    this.ann.reset(objects.length ? { 0: objects } : {}, cv);
+    await this.ann.ensureLayer(0);
+    const v = meta.view;
+    if (v && [v.x, v.y, v.z].every(Number.isFinite) && v.z > 0) {
+      cv.z = v.z;
+      cv.x = v.x;
+      cv.y = v.y;
+      cv.pan(0, 0);
+    } else cv.fit(this.canvasBounds());
+  }
+
+  /** Scene rectangle around everything drawn on the canvas, or null when it is empty. */
+  private canvasBounds() {
+    const l = this.ann.layers.get(0);
+    const objs = l?.canvas.getObjects() ?? [];
+    if (!objs.length) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const o of objs) {
+      const r = o.getBoundingRect();
+      x0 = Math.min(x0, r.left);
+      y0 = Math.min(y0, r.top);
+      x1 = Math.max(x1, r.left + r.width);
+      y1 = Math.max(y1, r.top + r.height);
+    }
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  /** The canvas as one PDF page that fits the drawing, plus the editable data to reopen it as a canvas. */
+  private async buildCanvasBytes(): Promise<Uint8Array> {
+    const cv = this.canvas!;
+    this.ann.finishEditing();
+    const list = this.ann.snapshot().get(0) ?? [];
+    const b = this.canvasBounds();
+    const M = CANVAS_MARGIN;
+    // Nothing drawn yet: save the area in view.
+    const box = b ? { x: b.x - M, y: b.y - M, w: b.w + 2 * M, h: b.h + 2 * M } : { x: cv.x, y: cv.y, w: cv.width / cv.z, h: cv.height / cv.z };
+    // PDF pages are limited to 14,400 units a side; larger drawings use /UserUnit.
+    const k = Math.max(1, Math.max(box.w, box.h) / 14000);
+    const doc = await PDFDocument.create();
+    doc.setCreator('Ink PDF');
+    doc.setProducer('Ink PDF');
+    const page = doc.addPage([box.w / k, box.h / k]);
+    setUserUnit(page, k);
+    const cell = CELL / k;
+    const mod = (v: number) => ((v % cell) + cell) % cell;
+    // Pattern cells line up with the scene grid the screen shows.
+    drawTemplate(doc, page, cv.bg, { ox: mod(-box.x / k), oy: mod((box.y + box.h) / k), cell });
+    const base = await doc.save({ useObjectStreams: false });
+    // PDF user space -> scene: x = k·u + left, y = bottom − k·v.
+    const t = [k, 0, 0, -k, box.x, box.y + box.h];
+    const canvas: CanvasMeta = { bg: cv.bg, view: { x: cv.x, y: cv.y, z: cv.z } };
+    return writeInk({ base, pages: list.length ? new Map([[0, list]]) : new Map(), transforms: new Map([[0, t]]), meta: { canvas } });
+  }
+
+  private setCanvasBg(bg: CanvasBg) {
+    if (!this.canvas || this.canvas.bg === bg) return;
+    this.canvas.setBackground(bg);
+    this.setDirty(true);
+  }
+
+  // ================================================================== zoom (pages or canvas)
+
+  private zoomBy(dir: 1 | -1) {
+    if (this.canvas) return dir > 0 ? this.canvas.zoomIn() : this.canvas.zoomOut();
+    return dir > 0 ? this.view.zoomIn() : this.view.zoomOut();
+  }
+
+  private updateZoomLabel() {
+    const z = this.canvas ? this.canvas.z : this.view.scale;
+    (this.el.zoomBtn.firstChild as HTMLElement).textContent = Math.round(z * 100) + '%';
+  }
+
+  // ================================================================== page operations
+
+  /** Inserts a page into the open PDF. `page` is 1-based; it defaults to the current page. */
+  async insertPageFlow(page?: number, where: 'before' | 'after' = 'after') {
+    if (!this.doc || this.canvas || this.busy) return;
+    const cur = page ?? this.view.page;
+    const total = this.view.pageCount;
+    const choice = await insertPageDialog(cur, total, where);
+    if (!choice) return;
+    const at = choice.where === 'before' ? cur - 1 : choice.where === 'after' ? cur : total;
+    await this.changePages(doc => {
+      const size = sizeFromChoice(choice.size, choice.landscape, displayedSize(doc, cur - 1));
+      insertPage(doc, { at, template: choice.template, size });
+    }, i => (i >= at ? i + 1 : i), at, `Page ${at + 1} inserted`);
+  }
+
+  async deletePage(page: number) {
+    if (!this.doc || this.canvas || this.busy) return;
+    if (this.view.pageCount <= 1) {
+      toast('A PDF needs at least one page.');
+      return;
+    }
+    const i0 = page - 1;
+    await this.changePages(doc => doc.removePage(i0), i => (i === i0 ? null : i > i0 ? i - 1 : i), Math.min(i0, this.view.pageCount - 2), `Page ${page} deleted`);
+  }
+
+  /**
+   * Edits the page list of the base document, moves annotations with their pages and reloads.
+   * The change is part of the next save; a toast offers to undo it.
+   */
+  private async changePages(edit: (doc: PDFDocument) => void, remap: (i: number) => number | null, goTo: number, label: string) {
+    const d = this.doc!;
+    this.busy = true;
+    try {
+      this.ann.finishEditing();
+      const pdfDoc = this.view.doc!;
+      // Keep typed form values: they live in pdf.js until saved into the bytes.
+      const base = (pdfDoc.annotationStorage as any).size > 0 ? await pdfDoc.saveDocument() : d.base;
+      const doc = await PDFDocument.load(base, { updateMetadata: false, ignoreEncryption: true, password: d.password } as any);
+      edit(doc);
+      const next = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
+      const before = this.ann.snapshot();
+      const page = this.view.page - 1;
+      const pages: Record<number, string[]> = {};
+      for (const [i, list] of before) {
+        const j = remap(i);
+        if (j !== null) pages[j] = list;
+      }
+      await this.reloadPdf(next, pages, goTo);
+      this.setDirty(true);
+      toast(label, 6000, {
+        label: 'Undo',
+        run: () => void this.reloadPdf(base, Object.fromEntries(before), page).then(() => this.setDirty(true)),
+      });
+    } catch (err) {
+      await showDialog({ title: 'Couldn’t change the pages', body: h('p', { class: 'msg' }, friendlyError(err)), actions: [{ id: 'ok', label: 'OK', primary: true }] });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Shows new base bytes with these annotations, keeping zoom and annotate mode. */
+  private async reloadPdf(bytes: Uint8Array, pages: Record<number, string[]>, goTo: number) {
+    const scale = this.view.scaleValue;
+    this.ann.reset(pages);
+    await this.view.open(bytes.slice(), this.doc!.password);
+    this.doc!.base = bytes;
+    const n = Number(scale);
+    this.view.setScale(Number.isFinite(n) && String(scale).trim() !== '' ? n : (scale as any));
+    this.view.page = Math.max(1, Math.min(goTo + 1, this.view.pageCount));
+    this.el.pageIn.value = String(this.view.page);
+    this.afterPdfOpen();
+    if (this.ann.annotating) this.ann.setTool(this.ann.toolName);
+  }
+
+  private pageMenu(page: number, x: number, y: number) {
+    showMenu({ x, y }, [
+      { label: 'Insert page before…', icon: 'pageAdd', action: () => void this.insertPageFlow(page, 'before') },
+      { label: 'Insert page after…', icon: 'pageAdd', action: () => void this.insertPageFlow(page, 'after') },
+      { separator: true },
+      { label: 'Delete page', icon: 'pageRemove', disabled: this.view.pageCount <= 1, action: () => void this.deletePage(page) },
+    ]);
+  }
+
   // ================================================================== saving
 
   private setDirty(d: boolean) {
@@ -316,6 +551,7 @@ export class App {
 
   /** The current document with annotations and form values, as bytes. */
   private async buildBytes(): Promise<Uint8Array> {
+    if (this.canvas) return this.buildCanvasBytes();
     const d = this.doc!;
     this.ann.finishEditing();
     const pages = this.ann.snapshot();
@@ -330,6 +566,7 @@ export class App {
 
   async save(): Promise<boolean> {
     if (!this.doc || this.busy) return false;
+    if (!this.doc.path) return this.saveAs();
     this.busy = true;
     this.el.state.textContent = 'Saving…';
     try {
@@ -359,8 +596,9 @@ export class App {
 
   async saveAs(): Promise<boolean> {
     if (!this.doc) return false;
-    const suggested = this.doc.path.replace(/(\.pdf)?$/i, ' (annotated).pdf');
-    const target = await api.saveAsDialog(suggested);
+    const untitled = !this.doc.path;
+    const suggested = untitled ? this.doc.name + '.pdf' : this.doc.path.replace(/(\.pdf)?$/i, ' (annotated).pdf');
+    const target = await api.saveAsDialog(suggested, untitled ? 'Save' : 'Save a copy');
     if (!target) return false;
     this.busy = true;
     try {
@@ -403,7 +641,15 @@ export class App {
     this.root.classList.toggle('annotating', on);
     this.el.annotBtn.classList.toggle('on', on);
     this.el.annotBtn.setAttribute('aria-pressed', String(on));
+    this.el.annotBtn.title = on ? 'Finish annotating (Esc)' : 'Annotate (A)';
     if (!on) this.el.container.focus();
+  }
+
+  /** Annotate button and A key: full annotation mode with the rail, or finish annotating. */
+  private toggleAnnotate() {
+    if (this.ann.annotating) return this.setAnnotating(false);
+    this.rail.quiet = false;
+    this.setAnnotating(true);
   }
 
   useTool(t: ToolName) {
@@ -512,12 +758,19 @@ export class App {
   }
 
   private toggleFit() {
+    if (this.canvas) return this.canvas.fit(this.canvasBounds());
     this.view.setScale(this.view.scaleValue === 'page-fit' ? 'page-width' : 'page-fit');
     this.updateFitBtn();
   }
 
   /** The fit button shows what it will do next: fit the whole page, or fit the width. */
   private updateFitBtn() {
+    if (this.canvas) {
+      this.el.fitBtn.title = 'Fit drawing in view';
+      this.el.fitBtn.setAttribute('aria-label', 'Fit drawing in view');
+      this.el.fitBtn.replaceChildren(icon('fitPage', 18));
+      return;
+    }
     const toWidth = this.view.scaleValue === 'page-fit';
     const label = toWidth ? 'Fit to width' : 'Fit to page';
     this.el.fitBtn.title = label;
@@ -530,6 +783,15 @@ export class App {
   }
 
   private zoomMenu() {
+    if (this.canvas) {
+      const cv = this.canvas;
+      showMenu(this.el.zoomBtn, [
+        { label: 'Fit drawing in view', icon: 'fitPage', action: () => cv.fit(this.canvasBounds()) },
+        { separator: true },
+        ...ZOOMS.map(z => ({ label: Math.round(z * 100) + '%', checked: Math.abs(cv.z - z) < 0.005 ? true : undefined, action: () => cv.setZoom(z) })),
+      ]);
+      return;
+    }
     const cur = this.view.scaleValue;
     const items: MenuItem[] = [
       { label: 'Fit to width', icon: 'fitWidth', checked: cur === 'page-width' ? true : undefined, action: () => this.view.setScale('page-width') },
@@ -546,16 +808,23 @@ export class App {
     const has = !!this.doc;
     const items: MenuItem[] = [
       { label: 'Open…', icon: 'folderOpen', hint: 'Ctrl+O', action: () => void this.openDialog() },
+      { label: 'New PDF…', icon: 'newPdf', hint: 'Ctrl+Shift+N', action: () => void this.newDocDialog() },
       { label: 'New window', icon: 'newWindow', hint: 'Ctrl+N', action: () => api.newWindow() },
       { separator: true },
       { label: 'Save', icon: 'save', hint: 'Ctrl+S', disabled: !has, action: () => void this.save() },
       { label: 'Save a copy…', hint: 'Ctrl+Shift+S', disabled: !has, action: () => void this.saveAs() },
       { label: 'Print…', icon: 'print', hint: 'Ctrl+P', disabled: !has, action: () => void this.print() },
       { separator: true },
-      { label: 'Rotate clockwise', icon: 'rotateRight', disabled: !has, action: () => this.view.rotate(90) },
-      { label: 'Rotate counterclockwise', icon: 'rotateLeft', disabled: !has, action: () => this.view.rotate(-90) },
+      ...(this.canvas ? [
+        { label: 'Background', icon: 'canvas', action: () => this.canvasBgMenu() },
+      ] : [
+        { label: 'Insert page…', icon: 'pageAdd', disabled: !has, action: () => void this.insertPageFlow() },
+        { label: 'Delete this page', icon: 'pageRemove', disabled: !has || this.view.pageCount <= 1, action: () => void this.deletePage(this.view.page) },
+        { label: 'Rotate clockwise', icon: 'rotateRight', disabled: !has, action: () => this.view.rotate(90) },
+        { label: 'Rotate counterclockwise', icon: 'rotateLeft', disabled: !has, action: () => this.view.rotate(-90) },
+      ]),
       { label: 'Full screen', icon: 'fullscreen', hint: 'F11', action: () => this.toggleFullScreen() },
-      { label: 'Show in folder', icon: 'folderOpen', disabled: !has, action: () => void api.showInFolder(this.doc!.path) },
+      { label: 'Show in folder', icon: 'folderOpen', disabled: !has || !this.doc?.path, action: () => void api.showInFolder(this.doc!.path) },
       { separator: true },
       { label: 'Theme', icon: 'theme', action: () => this.themeMenu() },
       { label: 'Keyboard shortcuts', icon: 'keyboard', hint: 'F1', action: () => this.showShortcuts() },
@@ -563,6 +832,12 @@ export class App {
       { label: 'About Ink PDF', icon: 'info', action: () => this.about() },
     ];
     showMenu(this.el.more, items);
+  }
+
+  private canvasBgMenu() {
+    const cur = this.canvas?.bg;
+    const items: [CanvasBg, string][] = [['blank', 'Blank'], ['dotted', 'Dotted'], ['grid', 'Grid']];
+    showMenu(this.el.more, items.map(([id, label]) => ({ label, checked: cur === id ? true : undefined, action: () => this.setCanvasBg(id) })));
   }
 
   private themeMenu() {
@@ -592,7 +867,7 @@ export class App {
   private showShortcuts() {
     const groups: [string, [string, string][]][] = [
       ['Reading', [
-        ['Ctrl+O', 'Open'], ['Ctrl+S', 'Save'], ['Ctrl+Shift+S', 'Save a copy'], ['Ctrl+P', 'Print'],
+        ['Ctrl+O', 'Open'], ['Ctrl+Shift+N', 'New PDF (pages or infinite canvas)'], ['Ctrl+S', 'Save'], ['Ctrl+Shift+S', 'Save a copy'], ['Ctrl+P', 'Print'],
         ['Ctrl+F · F3', 'Find · next match'], ['Ctrl + wheel · Ctrl+= / −', 'Zoom'], ['Ctrl+0', 'Fit to width'],
         ['Page Up / Down · Home / End', 'Move through pages'], ['Ctrl+G', 'Go to page'],
       ]],
@@ -739,6 +1014,7 @@ export class App {
 
     // Global
     if (ctrl && k === 'o') return run(() => void this.openDialog());
+    if (ctrl && e.shiftKey && k === 'n') return run(() => void this.newDocDialog());
     if (ctrl && k === 'n') return run(() => api.newWindow());
     if (e.key === 'F1') return run(() => this.showShortcuts());
     if (e.key === 'F11') return run(() => this.toggleFullScreen());
@@ -746,13 +1022,13 @@ export class App {
     if (ctrl && e.shiftKey && k === 's') return run(() => void this.saveAs());
     if (ctrl && k === 's') return run(() => void this.save());
     if (ctrl && k === 'p') return run(() => void this.print());
-    if (ctrl && k === 'f') return run(() => this.openFind());
-    if (e.key === 'F3') return run(() => (this.el.findbar.hidden ? this.openFind() : this.runFind(true, e.shiftKey)));
-    if (ctrl && (k === '=' || k === '+')) return run(() => this.view.zoomIn());
-    if (ctrl && k === '-') return run(() => this.view.zoomOut());
-    if (ctrl && k === '0') return run(() => this.view.setScale('page-width'));
+    if (ctrl && k === 'f' && !this.canvas) return run(() => this.openFind());
+    if (e.key === 'F3' && !this.canvas) return run(() => (this.el.findbar.hidden ? this.openFind() : this.runFind(true, e.shiftKey)));
+    if (ctrl && (k === '=' || k === '+')) return run(() => this.zoomBy(1));
+    if (ctrl && k === '-') return run(() => this.zoomBy(-1));
+    if (ctrl && k === '0') return run(() => (this.canvas ? this.canvas.fit(this.canvasBounds()) : this.view.setScale('page-width')));
     if (ctrl && e.shiftKey && k === 'g') return run(() => void this.insertGraph());
-    if (ctrl && k === 'g') return run(() => this.el.pageIn.focus());
+    if (ctrl && k === 'g' && !this.canvas) return run(() => this.el.pageIn.focus());
     if (ctrl && k === 'e') return run(() => void this.insertEquation());
     if (typing) return;
 
@@ -783,14 +1059,20 @@ export class App {
     }
     if (ctrl || e.altKey) return;
     const tools: Record<string, ToolName> = { v: 'select', p: 'pen', h: 'highlighter', e: 'eraser', s: 'shape', t: 'text' };
-    if (tools[k]) return run(() => this.useTool(tools[k]));
+    if (tools[k]) return run(() => {
+      // P, H and E behave like the title-bar quick tools: no rail. Other tools bring the rail.
+      const quick = k === 'p' || k === 'h' || k === 'e';
+      if (quick && !this.ann.annotating) this.rail.quiet = true;
+      this.useTool(tools[k]);
+      if (!quick) this.rail.showFull();
+    });
     if (k === 'l') return run(() => {
       toolSettings.select.lasso = true;
       saveToolSettings();
       this.useTool('select');
       this.ann.applySelectMode();
     });
-    if (k === 'a') return run(() => this.setAnnotating(!this.ann.annotating));
+    if (k === 'a') return run(() => this.toggleAnnotate());
   }
 }
 
@@ -847,4 +1129,4 @@ function ago(t: number) {
   return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-export const LOGO_SVG = `<svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b8eea"/><stop offset="1" stop-color="#0b4f9e"/></linearGradient></defs><rect x="2" y="2" width="44" height="44" rx="11" fill="url(#lg)"/><path d="M15 11h13l7 7v19a2 2 0 0 1-2 2H15a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2z" fill="#fff"/><path d="M28 11v5a2 2 0 0 0 2 2h5" fill="#cfe3fb"/><path d="M17.5 31.5c3-4.5 5-1 7.5-3.5s3.5-5 5.5-3" fill="none" stroke="#0f6cbd" stroke-width="2.4" stroke-linecap="round"/></svg>`;
+export const LOGO_SVG = `<svg viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="ink-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9a2228"/><stop offset="0.55" stop-color="#670E10"/><stop offset="1" stop-color="#43080a"/></linearGradient><linearGradient id="ink-gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/><stop offset="0.6" stop-color="#ffffff" stop-opacity="0"/></linearGradient><linearGradient id="ink-nib" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f3e3e1"/></linearGradient><filter id="ink-sh" x="-25%" y="-25%" width="150%" height="150%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#2a0405" flood-opacity="0.45"/></filter></defs><rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ink-bg)"/><rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ink-gloss)"/><g filter="url(#ink-sh)"><path d="M128 42c31 23 50 54 46 91l-46 84-46-84c-4-37 15-68 46-91z" fill="url(#ink-nib)"/></g><path d="M128 204V152" stroke="#670E10" stroke-width="8" stroke-linecap="round"/><circle cx="128" cy="137" r="14" fill="#670E10"/></svg>`;

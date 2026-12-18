@@ -105,7 +105,8 @@ await win.waitForTimeout(400);
 // Quick tools in the title bar
 await win.locator('.quick .qt[data-tool="highlighter"]').click();
 await win.waitForTimeout(250);
-const q1 = await win.evaluate(() => ({ on: window.__app.ann.annotating, tool: window.__app.ann.toolName, pressed: document.querySelector('.qt[data-tool="highlighter"]').classList.contains('on') }));
+const q1 = await win.evaluate(() => ({ on: window.__app.ann.annotating, tool: window.__app.ann.toolName, pressed: document.querySelector('.qt[data-tool="highlighter"]').classList.contains('on'), rail: document.querySelector('.rail').dataset.state }));
+check('quick tools keep the side rail hidden', q1.rail === 'hidden', q1.rail);
 await win.locator('.quick .qt[data-tool="eraser"]').click();
 const q2 = await win.evaluate(() => window.__app.ann.toolName);
 await win.locator('.quick .qt[data-tool="pen"]').click();
@@ -113,7 +114,9 @@ const q3 = await win.evaluate(() => window.__app.ann.toolName);
 check('title-bar pen, highlighter and eraser buttons pick the tool', q1.on && q1.tool === 'highlighter' && q1.pressed && q2 === 'eraser' && q3 === 'pen', JSON.stringify([q1, q2, q3]));
 await win.locator('.quick .qt[data-tool="pen"]').click();
 await win.waitForTimeout(250);
-check('clicking the active title-bar tool opens its options', await win.locator('.flyout').isVisible());
+const fly = await win.locator('.flyout').boundingBox();
+const penBtn = await win.locator('.quick .qt[data-tool="pen"]').boundingBox();
+check('clicking the active title-bar tool opens its options under the button', !!fly && fly.y < 90 && Math.abs(fly.x + fly.width / 2 - (penBtn.x + penBtn.width / 2)) < fly.width / 2 + 2 && (await win.locator('.rail').getAttribute('data-state')) === 'hidden', JSON.stringify(fly));
 await win.screenshot({ path: path.join(out, '01b-quick-tools.png') });
 await win.keyboard.press('Escape');
 await win.keyboard.press('Escape');
@@ -383,6 +386,141 @@ const frames = mdoc.getPages().map(p => {
 });
 check('rectangles align on rotated and cropped pages', frames.every(f => f && f.every(v => Math.abs(v - 20) <= 2)), JSON.stringify(frames));
 
+// ---------------------------------------------------------------- pages: insert, delete, undo
+const pagesFile = path.join(work, 'insert.pdf');
+fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), pagesFile);
+({ app, win, errors } = await launch(pagesFile));
+await win.keyboard.press('p');
+for (const n of [2, 3]) {
+  await win.evaluate(k => { window.__app.view.page = k; }, n);
+  await win.waitForTimeout(500);
+  const b = await pageBox(win, n);
+  await stroke(win, [[b.x + 100, b.y + 120], [b.x + 220, b.y + 160], [b.x + 300, b.y + 140]]);
+}
+const railQuiet = await win.locator('.rail').getAttribute('data-state');
+check('P key draws without the side rail', railQuiet === 'hidden', railQuiet);
+await win.keyboard.press('Escape');
+await win.evaluate(() => { window.__app.view.page = 2; });
+await win.waitForTimeout(300);
+await win.locator('.more, [aria-label="More options"]').first().click();
+await win.locator('.menu >> text=Insert page…').click();
+await win.locator('dialog .card-opt[data-id="grid"]').click();
+await win.locator('dialog button:has-text("Insert")').click();
+await win.waitForFunction(() => window.__app.view.pageCount === 6, null, { timeout: 10000 });
+await win.waitForTimeout(600);
+check('insert page after page 2', (await win.evaluate(() => window.__app.view.pageCount)) === 6);
+check('annotations move with their pages', JSON.stringify(await counts(win)) === JSON.stringify({ 1: 1, 3: 1 }), JSON.stringify(await counts(win)));
+await win.screenshot({ path: path.join(out, '12-inserted-page.png') });
+await win.evaluate(() => window.__app.deletePage(3));
+await win.waitForFunction(() => window.__app.view.pageCount === 5, null, { timeout: 10000 });
+check('delete page', JSON.stringify(await counts(win)) === JSON.stringify({ 1: 1, 2: 1 }), JSON.stringify(await counts(win)));
+await win.locator('#toast button:has-text("Undo")').click();
+await win.waitForFunction(() => window.__app.view.pageCount === 6, null, { timeout: 10000 });
+await win.waitForTimeout(300);
+check('undo delete page', JSON.stringify(await counts(win)) === JSON.stringify({ 1: 1, 3: 1 }), JSON.stringify(await counts(win)));
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+check('no errors on page changes', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+{
+  const d = await PDFDocument.load(fs.readFileSync(pagesFile));
+  const annots = d.getPages().map(p => p.node.Annots()?.size() ?? 0);
+  const res = d.getPage(2).node.Resources();
+  const hasPattern = !!res?.lookup(PDFName.of('Pattern'));
+  const sz = d.getPage(2).getSize(), sz1 = d.getPage(1).getSize();
+  check('saved file has the new grid page with annotations shifted', d.getPageCount() === 6 && hasPattern && annots.join() === '0,1,0,1,0,0' && Math.abs(sz.width - sz1.width) < 0.01 && Math.abs(sz.height - sz1.height) < 0.01, `pages=${d.getPageCount()} annots=${annots.join()} pattern=${hasPattern}`);
+}
+({ app, win, errors } = await launch(pagesFile));
+check('reopened file keeps annotations on the right pages', JSON.stringify(await counts(win)) === JSON.stringify({ 1: 1, 3: 1 }), JSON.stringify(await counts(win)));
+await app.close();
+
+// ---------------------------------------------------------------- new PDF: pages and infinite canvas
+async function launchBlank(file) {
+  const a = await electron.launch({
+    executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    args: [path.join(root, 'dist', 'main.js'), ...(file ? [file] : [])],
+    env: { ...process.env, INK_PDF_USER_DATA: userData },
+  });
+  const w = await a.firstWindow();
+  const errs = [];
+  w.on('pageerror', e => errs.push(e.message));
+  w.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+  await w.setViewportSize({ width: 1280, height: 860 });
+  await w.waitForFunction(() => window.__app, null, { timeout: 20000 });
+  await w.waitForTimeout(500);
+  return { app: a, win: w, errors: errs };
+}
+const stubSave = (a, target) => a.evaluate(({ dialog }, t) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: t }); }, target);
+
+const newPages = path.join(work, 'new-pages.pdf');
+({ app, win, errors } = await launchBlank());
+await win.locator('.start button:has-text("New PDF")').click();
+await win.locator('dialog .card-opt[data-id="pages"]').click();
+await win.locator('dialog .card-opt[data-id="dotted"]').click();
+await win.locator('dialog input[aria-label="Number of pages"]').fill('3');
+await win.screenshot({ path: path.join(out, '13-new-pdf-dialog.png') });
+await win.locator('dialog button:has-text("Create")').click();
+await win.waitForFunction(() => window.__app.view.pageCount === 3 && document.querySelectorAll('.pdfViewer .page canvas').length > 0, null, { timeout: 10000 });
+await win.waitForTimeout(500);
+await win.keyboard.press('p');
+{ const b = await pageBox(win, 1); await stroke(win, [[b.x + 80, b.y + 80], [b.x + 200, b.y + 140]]); }
+await stubSave(app, newPages);
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+check('new PDF (pages) saves through Save As', (await win.locator('.docname').textContent()) === 'new-pages.pdf');
+check('no errors creating a PDF', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+{
+  const d = await PDFDocument.load(fs.readFileSync(newPages));
+  const s0 = d.getPage(0).getSize();
+  check('new PDF has 3 A4 pages and the drawing', d.getPageCount() === 3 && Math.round(s0.width) === 595 && Math.round(s0.height) === 842 && (d.getPage(0).node.Annots()?.size() ?? 0) === 1, `${d.getPageCount()} pages ${s0.width}x${s0.height}`);
+}
+
+const canvasFile = path.join(work, 'canvas.pdf');
+({ app, win, errors } = await launchBlank());
+await win.locator('.start button:has-text("New PDF")').click();
+await win.locator('dialog .card-opt[data-id="canvas"]').click();
+await win.locator('dialog .card-opt[data-id="grid"]').click();
+await win.locator('dialog button:has-text("Create")').click();
+await win.waitForFunction(() => document.getElementById('app').classList.contains('is-canvas') && window.__app.ann.layers.get(0), null, { timeout: 10000 });
+await win.waitForTimeout(400);
+const cvState = await win.evaluate(() => ({ annotating: window.__app.ann.annotating, rail: document.querySelector('.rail').dataset.state, pill: getComputedStyle(document.querySelector('.pill')).display }));
+check('infinite canvas opens with the tools out and no page counter', cvState.annotating && cvState.rail !== 'hidden' && cvState.pill === 'none', JSON.stringify(cvState));
+await win.keyboard.press('p');
+await stroke(win, [[300, 300], [420, 360], [520, 330]]);
+// Move far to the right and down, then draw again: the canvas has no edge.
+await win.mouse.move(640, 500);
+for (let i = 0; i < 6; i++) await win.mouse.wheel(0, 400);
+for (let i = 0; i < 6; i++) { await win.keyboard.down('Shift'); await win.mouse.wheel(0, 400); await win.keyboard.up('Shift'); }
+await win.waitForTimeout(200);
+const panned = await win.evaluate(() => ({ x: window.__app.canvas.x, y: window.__app.canvas.y }));
+await stroke(win, [[600, 500], [700, 560]]);
+const zBefore = await win.evaluate(() => window.__app.canvas.z);
+await win.keyboard.press('Control+=');
+const zAfter = await win.evaluate(() => window.__app.canvas.z);
+check('canvas pans and zooms', panned.x > 2000 && panned.y > 2000 && zAfter > zBefore, JSON.stringify({ panned, zBefore, zAfter }));
+const bounds = await win.evaluate(() => window.__app.canvasBounds());
+await win.screenshot({ path: path.join(out, '14-canvas.png') });
+await stubSave(app, canvasFile);
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+check('no errors on the canvas', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+{
+  const d = await PDFDocument.load(fs.readFileSync(canvasFile));
+  const sz = d.getPage(0).getSize();
+  const raw = d.catalog.lookup(PDFName.of('InkPDFData'));
+  const json = JSON.parse(new TextDecoder().decode(decodePDFRawStream(raw).decode()));
+  const okSize = Math.abs(sz.width - (bounds.w + 48)) < 0.5 && Math.abs(sz.height - (bounds.h + 48)) < 0.5;
+  check('canvas saves as one page that fits the drawing (+24 pt margin)', d.getPageCount() === 1 && okSize && json.canvas?.bg === 'grid' && (d.getPage(0).node.Annots()?.size() ?? 0) === 2, `page ${sz.width.toFixed(1)}x${sz.height.toFixed(1)} vs drawing ${bounds.w.toFixed(1)}x${bounds.h.toFixed(1)}`);
+}
+({ app, win, errors } = await launchBlank(canvasFile));
+await win.waitForFunction(() => document.getElementById('app').classList.contains('is-canvas') && window.__app.ann.layers.get(0), null, { timeout: 10000 });
+const cvBack = await win.evaluate(() => ({ n: window.__app.ann.snapshot().get(0)?.length, b: window.__app.canvasBounds(), bg: window.__app.canvas.bg }));
+check('reopening the saved canvas restores it as an editable canvas', cvBack.n === 2 && cvBack.bg === "grid" && Math.abs(cvBack.b.x - bounds.x) < 0.5 && Math.abs(cvBack.b.w - bounds.w) < 0.5, JSON.stringify(cvBack));
+await win.screenshot({ path: path.join(out, '15-canvas-reopened.png') });
+await app.close();
+
 // ---------------------------------------------------------------- other readers: Microsoft Edge
 const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] });
 const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
@@ -392,11 +530,16 @@ await page.screenshot({ path: path.join(out, '10-saved-file-in-edge.png') });
 await page.goto('file:///' + mixed.replace(/\\/g, '/'));
 await page.waitForTimeout(3000);
 await page.screenshot({ path: path.join(out, '11-mixed-in-edge.png') });
+await page.goto('file:///' + canvasFile.replace(/\\/g, '/'));
+await page.waitForTimeout(3000);
+await page.screenshot({ path: path.join(out, '16-canvas-in-edge.png') });
 await browser.close();
 
 fs.writeFileSync(path.join(out, 'e2e-results.json'), JSON.stringify(results, null, 1));
 fs.copyFileSync(five, path.join(out, 'saved-five-pages.pdf'));
 fs.copyFileSync(mixed, path.join(out, 'saved-mixed-pages.pdf'));
+fs.copyFileSync(canvasFile, path.join(out, 'saved-canvas.pdf'));
+fs.copyFileSync(pagesFile, path.join(out, 'saved-inserted-pages.pdf'));
 const failed = results.filter(r => !r.ok).length;
 console.log(`\n${results.length - failed}/${results.length} passed`);
 fs.rmSync(work, { recursive: true, force: true });

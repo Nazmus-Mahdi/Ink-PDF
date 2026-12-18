@@ -280,6 +280,7 @@ li.open > .tree-item .twisty { transform: rotate(90deg); }
   animation: pop-in 0.18s var(--ease);
 }
 @keyframes pop-in { from { opacity: 0; transform: translateX(6px) scale(0.98); } }
+.flyout.from-top { animation: drop-in 0.18s var(--ease); }
 .fly-title { font: 600 13px/1.2 var(--font); margin: 2px 0 10px; }
 .fly-sec { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .fly-sec:first-of-type { margin-top: 0; }
@@ -488,3 +489,49 @@ kbd { display: inline-block; font: 11.5px var(--font); padding: 1px 6px; border:
 #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 #toast .link { color: #8cc8ff; }
 .fatal { position: fixed; inset: 0; margin: 0; padding: 24px; background: var(--layer); color: var(--danger); white-space: pre-wrap; z-index: 999; user-select: text; }
+
+/* ---------------------------------------------------------------- infinite canvas */
+/* White like a page, in both themes, so colours look the same as in the saved PDF. */
+.canvas-host {
+  --canvas-dot: #9eabbd; --canvas-line: #c7d1e0;
+  position: absolute; inset: 0; overflow: hidden; outline: none;
+  background-color: #ffffff; cursor: grab; touch-action: none;
+}
+.canvas-host.panning { cursor: grabbing; }
+.is-canvas .doc-scroll { display: none; }
+.is-canvas .pdf-only { display: none !important; }
+
+/* ---------------------------------------------------------------- new PDF and insert page dialogs */
+.newdoc h3 { margin: 4px 0 8px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.cards { display: flex; gap: 10px; flex-wrap: wrap; }
+.card-opt {
+  flex: 1 1 0; min-width: 92px; display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 12px 10px 10px; border: 1px solid var(--stroke-2); border-radius: var(--r-l);
+  background: var(--card); color: var(--text); font: inherit; cursor: pointer;
+  transition: border-color 0.12s, box-shadow 0.12s, background 0.12s;
+}
+.card-opt:hover { background: var(--hover); }
+.card-opt.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-softer); }
+.card-opt[hidden] { display: none; }
+.card-label { font-size: 13px; font-weight: 600; }
+.card-hint { font-size: 11.5px; color: var(--text-3); text-align: center; }
+.tpl-swatch {
+  width: 46px; height: 60px; border-radius: 3px; background-color: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+.tpl-lined { background-image: repeating-linear-gradient(to bottom, transparent 0 7px, #c7d1e0 7px 8px); background-position: 0 10px; background-size: 100% 8px; background-clip: content-box; padding: 0 5px; box-sizing: border-box; }
+.tpl-grid { background-image: linear-gradient(to right, #c7d1e0 1px, transparent 1px), linear-gradient(to bottom, #c7d1e0 1px, transparent 1px); background-size: 6px 6px; }
+.tpl-dotted { background-image: radial-gradient(circle, #9eabbd 0.9px, transparent 1.3px); background-size: 6px 6px; }
+.mode-art { position: relative; width: 88px; height: 60px; display: block; }
+.mode-art.pages i {
+  position: absolute; top: 2px; width: 36px; height: 50px; border-radius: 3px; background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+.mode-art.pages i:first-child { left: 14px; }
+.mode-art.pages i:last-child { left: 40px; top: 8px; }
+.mode-art.canvas {
+  border-radius: 6px; background-color: #fff;
+  background-image: radial-gradient(circle, #9eabbd 0.9px, transparent 1.3px); background-size: 8px 8px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.1);
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 55%, transparent 100%);
+}

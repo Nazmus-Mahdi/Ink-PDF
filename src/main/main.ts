@@ -62,6 +62,8 @@ interface WinInfo {
   dirty: boolean;
   forceClose: boolean;
   pendingOpen: string | null;
+  /** A new-document request (from New PDF in another window). */
+  pendingNew: unknown;
 }
 const wins = new Map<number, WinInfo>();
 
@@ -82,7 +84,7 @@ function initialBounds() {
   return { x: wa.x + Math.round((wa.width - width) / 2), y: wa.y + Math.round((wa.height - height) / 2), width, height, maximized: false };
 }
 
-function createWindow(file: string | null): BrowserWindow {
+function createWindow(file: string | null, newDoc: unknown = null): BrowserWindow {
   const b = initialBounds();
   const offset = BrowserWindow.getAllWindows().length * 28;
   const win = new BrowserWindow({
@@ -107,7 +109,7 @@ function createWindow(file: string | null): BrowserWindow {
       spellcheck: false,
     },
   });
-  const info: WinInfo = { file: null, dirty: false, forceClose: false, pendingOpen: file };
+  const info: WinInfo = { file: null, dirty: false, forceClose: false, pendingOpen: file, pendingNew: newDoc };
   wins.set(win.webContents.id, info);
   if (b.maximized && offset === 0) win.maximize();
 
@@ -233,8 +235,12 @@ function wireIpc() {
   ipcMain.handle('app:initial', e => {
     const i = infoOf(e);
     const p = i?.pendingOpen ?? null;
-    if (i) i.pendingOpen = null;
-    return { file: p, theme: state.theme ?? 'system', dev: __DEV__ };
+    const n = i?.pendingNew ?? null;
+    if (i) {
+      i.pendingOpen = null;
+      i.pendingNew = null;
+    }
+    return { file: p, newDoc: n, theme: state.theme ?? 'system', dev: __DEV__ };
   });
 
   ipcMain.handle('file:open-dialog', async e => {
@@ -270,10 +276,11 @@ function wireIpc() {
     }
   });
 
-  ipcMain.handle('file:save-as-dialog', async (e, suggested: string) => {
+  ipcMain.handle('file:save-as-dialog', async (e, suggested: string, title?: string) => {
     const r = await dialog.showSaveDialog(winOf(e), {
-      title: 'Save a copy',
-      defaultPath: suggested,
+      title: title || 'Save a copy',
+      // A bare name (a new, untitled document) starts in Documents.
+      defaultPath: path.isAbsolute(suggested) ? suggested : path.join(app.getPath('documents'), suggested),
       filters: [{ name: 'PDF document', extensions: ['pdf'] }],
     });
     return r.canceled || !r.filePath ? null : r.filePath;
@@ -336,7 +343,7 @@ function wireIpc() {
     winOf(e)?.close();
   });
 
-  ipcMain.on('win:new', () => createWindow(null));
+  ipcMain.on('win:new', (_e, newDoc?: unknown) => createWindow(null, newDoc ?? null));
 
   ipcMain.handle('win:toggle-fullscreen', e => {
   const w = BrowserWindow.fromWebContents(e.sender);
