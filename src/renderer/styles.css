@@ -183,6 +183,11 @@ input, textarea { user-select: text; }
 .thumb-n { font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .thumb.on .thumb-frame { box-shadow: 0 0 0 2px var(--accent), 0 2px 6px rgba(0, 0, 0, 0.15); }
 .thumb.on .thumb-n { color: var(--accent); font-weight: 600; }
+.thumbs { position: relative; user-select: none; }
+.thumb.dragging { opacity: 0.4; }
+.reordering .thumb { cursor: grabbing; }
+.reordering .thumb:hover { background: transparent; }
+.drop-line { position: absolute; left: 12px; right: 12px; top: 0; height: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; }
 .side-empty { display: grid; justify-items: center; gap: 4px; padding: 40px 12px; color: var(--text-3); text-align: center; }
 .side-empty p { margin: 0; font-size: 12px; }
 .tree { list-style: none; margin: 0; padding: 0; }
