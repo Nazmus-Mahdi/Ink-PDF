@@ -40,6 +40,7 @@ PDFs you open in Edge from the web are not affected.
 | Full screen | F11, or More → Full screen |
 | Dark pages | More → Page colour → **Dark pages** shows white paper as dark grey and black text as light, on screen only. Colours keep their hue. **Dark with a dark theme** does this only while the app theme is dark. Saved files and printing are not changed |
 | Go to page | Ctrl+G, or type in the page box |
+| Back after a link | After you click a link or a contents entry (for example a citation that jumps to the references), a **Back to page N** button shows at the bottom left. Click it, press Alt+←, or use the mouse's back button to return to the same spot. Alt+→ goes forward again |
 | Pages and contents | The sidebar button at the top left |
 | Notes list | More → Notes list, or the **Notes** tab in the sidebar. It lists every annotation by page, with its type, colour and text (highlights show the words they cover). Click one to jump to it. **Export…** (also in the More menu) saves the list as a Markdown file |
 | Start annotating | A or the **Annotate** button (shows the tool rail), or hover the right edge |
