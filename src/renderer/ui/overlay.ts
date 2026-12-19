@@ -59,6 +59,12 @@ export function showMenu(anchor: HTMLElement | { x: number; y: number }, items: 
   (menu.querySelector('button:not([disabled])') as HTMLElement | null)?.focus();
   setTimeout(() => {
     const off = (e: Event) => {
+      // This menu already closed (an item was chosen, maybe opening a submenu): just stop listening.
+      // Closing here would close the submenu under the pointer.
+      if (openMenuEl !== menu) {
+        document.removeEventListener('pointerdown', off, true);
+        return;
+      }
       if (!menu.contains(e.target as Node)) {
         closeMenu();
         document.removeEventListener('pointerdown', off, true);

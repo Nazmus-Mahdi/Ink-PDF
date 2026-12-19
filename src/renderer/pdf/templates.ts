@@ -133,6 +133,28 @@ export function insertPage(doc: PDFDocument, spec: InsertSpec) {
   drawTemplate(doc, page, spec.template);
 }
 
+/**
+ * Moves page `from` so that it ends up at index `to` (both 0-based). The page object itself
+ * moves, so links, bookmarks and form fields that point to it still find it.
+ * (pdf-lib's removePage deletes the page object, so it can't be used for this.)
+ */
+export function movePage(doc: PDFDocument, from: number, to: number) {
+  const n = doc.getPageCount();
+  if (from < 0 || from >= n || to < 0 || to >= n || from === to) return;
+  const page = doc.getPage(from);
+  // Values the page inherits from its old branch of the page tree must travel with it.
+  for (const key of ['Resources', 'MediaBox', 'CropBox', 'Rotate']) {
+    const name = PDFName.of(key);
+    if (page.node.has(name)) continue;
+    const v = (page.node as any).getInheritableAttribute(name);
+    if (v) page.node.set(name, v);
+  }
+  doc.catalog.removeLeafNode(from);
+  (doc as any).pageCount = n - 1;
+  (doc as any).pageCache.invalidate();
+  doc.insertPage(to, page);
+}
+
 /** Size of a page as it is displayed (rotation applied, crop box). */
 export function displayedSize(doc: PDFDocument, index: number): [number, number] {
   const p = doc.getPage(index);

@@ -1,5 +1,6 @@
-// Left sidebar: page thumbnails and the document outline (bookmarks).
+// Left sidebar: page thumbnails, the document outline (bookmarks) and the notes list.
 import type { DocViewer } from '../pdf/viewer';
+import { colorName, type Note } from '../notes';
 import { clear, h, icon } from './dom';
 
 const THUMB_W = 132;
@@ -8,13 +9,23 @@ export class Sidebar {
   readonly el: HTMLElement;
   private tabs: HTMLDivElement;
   private body: HTMLDivElement;
-  private mode: 'pages' | 'outline' = 'pages';
+  private mode: 'pages' | 'outline' | 'notes' = 'pages';
   private thumbs: HTMLButtonElement[] = [];
   private io: IntersectionObserver | null = null;
   private rendered = new Set<number>();
   private gen = 0;
+  /** The notes list: all annotations of the document. */
+  notesSource: (() => Promise<Note[]>) | null = null;
+  onJumpToNote: ((n: Note) => void) | null = null;
+  onExportNotes: (() => void) | null = null;
   /** Right-click on a page thumbnail (page index, pointer position). */
   onPageMenu: ((i: number, x: number, y: number) => void) | null = null;
+  /** A thumbnail was dragged: move page `from` so that it ends up at index `to` (both 0-based). */
+  onMovePage: ((from: number, to: number) => void) | null = null;
+  private drag: { from: number; id: number; x: number; y: number; on: boolean; ins: number } | null = null;
+  private dropLine: HTMLDivElement | null = null;
+  private justDragged = false;
+  private scrollTimer = 0;
 
   constructor(private view: DocViewer) {
     this.el = h('aside', { class: 'sidebar', 'aria-label': 'Pages and outline' });
@@ -30,7 +41,7 @@ export class Sidebar {
 
   private renderTabs() {
     clear(this.tabs);
-    const tab = (id: 'pages' | 'outline', label: string) =>
+    const tab = (id: 'pages' | 'outline' | 'notes', label: string) =>
       h('button', {
         type: 'button',
         role: 'tab',
@@ -42,7 +53,7 @@ export class Sidebar {
           this.build();
         },
       }, label);
-    this.tabs.append(tab('pages', 'Pages'), tab('outline', 'Contents'));
+    this.tabs.append(tab('pages', 'Pages'), tab('outline', 'Contents'), tab('notes', 'Notes'));
   }
 
   /** Rebuilds for the current document (call after opening). */
@@ -54,7 +65,56 @@ export class Sidebar {
     clear(this.body);
     if (!this.view.doc) return;
     if (this.mode === 'pages') this.buildPages();
+    else if (this.mode === 'notes') void this.buildNotes();
     else void this.buildOutline();
+  }
+
+  /** Shows the notes list (opens the Notes tab). */
+  showNotes() {
+    this.mode = 'notes';
+    this.renderTabs();
+    this.build();
+  }
+
+  /** Rebuilds the notes list if it is showing (after annotations change). */
+  refreshNotes() {
+    if (this.mode === 'notes' && this.el.offsetParent) this.build();
+  }
+
+  private async buildNotes() {
+    const gen = this.gen;
+    const notes = (await this.notesSource?.()) ?? [];
+    if (gen !== this.gen) return;
+    const scroll = this.body.scrollTop;
+    clear(this.body);
+    if (!notes.length) {
+      this.body.append(h('div', { class: 'side-empty' }, icon('annotate', 22), h('p', {}, 'No notes yet. Highlights, drawings and text you add show up here.')));
+      return;
+    }
+    const exportBtn = h('button', { type: 'button', class: 'btn small', title: 'Save the list as a Markdown file', onclick: () => this.onExportNotes?.() }, icon('export', 14), 'Export…');
+    const list = h('div', { class: 'notes', role: 'list' });
+    let page = -1;
+    for (const n of notes) {
+      if (n.page !== page) {
+        page = n.page;
+        list.append(h('div', { class: 'notes-page' }, `Page ${page + 1}`));
+      }
+      const color = colorName(n.color);
+      list.append(h('button', {
+        type: 'button',
+        class: 'note',
+        role: 'listitem',
+        'data-id': n.id,
+        title: `${n.label}${color ? ', ' + color : ''} on page ${n.page + 1}`,
+        onclick: () => this.onJumpToNote?.(n),
+      },
+      h('span', { class: 'note-ic', style: n.color ? ({ '--c': n.color } as any) : {} }, icon(noteIcon(n), 15)),
+      h('span', { class: 'note-body' },
+        h('span', { class: 'note-label' }, n.label),
+        n.text ? h('span', { class: 'note-text' }, n.text) : null)));
+    }
+    this.body.append(h('div', { class: 'notes-head' }, h('span', { class: 'notes-count' }, notes.length === 1 ? '1 note' : `${notes.length} notes`), exportBtn), list);
+    this.body.scrollTop = scroll;
   }
 
   private buildPages() {
@@ -79,9 +139,11 @@ export class Sidebar {
         'data-i': String(i),
         'aria-label': `Page ${i + 1}`,
         onclick: () => {
+          if (this.justDragged) return;
           this.view.page = i + 1;
         },
       }, frame, h('span', { class: 'thumb-n' }, String(i + 1)));
+      b.addEventListener('pointerdown', e => this.dragStart(e, i));
       b.addEventListener('contextmenu', e => {
         e.preventDefault();
         this.onPageMenu?.(i, e.clientX, e.clientY);
@@ -90,8 +152,96 @@ export class Sidebar {
       list.append(b);
       this.io.observe(b);
     }
+    this.dropLine = h('div', { class: 'drop-line' });
+    this.dropLine.hidden = true;
+    list.append(this.dropLine);
+    list.addEventListener('pointermove', e => this.dragMove(e));
+    list.addEventListener('pointerup', e => this.dragEnd(e, true));
+    list.addEventListener('pointercancel', e => this.dragEnd(e, false));
+    list.addEventListener('lostpointercapture', e => this.dragEnd(e, false));
     this.body.append(list);
     this.markCurrent(this.view.page);
+  }
+
+  // ---------------------------------------------------------------- drag to reorder
+
+  private dragStart(e: PointerEvent, i: number) {
+    if (e.button !== 0 || this.view.pageCount < 2 || !this.onMovePage) return;
+    this.drag = { from: i, id: e.pointerId, x: e.clientX, y: e.clientY, on: false, ins: i };
+  }
+
+  private dragMove(e: PointerEvent) {
+    const d = this.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.on) {
+      // A small move is still a click.
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
+      d.on = true;
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      this.thumbs[d.from]?.classList.add('dragging');
+      this.el.classList.add('reordering');
+    }
+    e.preventDefault();
+    d.ins = this.insertionAt(e.clientY);
+    this.showDropLine(d.ins, d.from);
+    this.autoScroll(e.clientY);
+  }
+
+  private dragEnd(e: PointerEvent, drop: boolean) {
+    const d = this.drag;
+    if (!d || e.pointerId !== d.id) return;
+    this.drag = null;
+    clearInterval(this.scrollTimer);
+    if (!d.on) return;
+    this.thumbs[d.from]?.classList.remove('dragging');
+    this.el.classList.remove('reordering');
+    if (this.dropLine) this.dropLine.hidden = true;
+    // The click that follows the release must not jump to the dragged page.
+    this.justDragged = true;
+    setTimeout(() => (this.justDragged = false));
+    const to = d.ins > d.from ? d.ins - 1 : d.ins;
+    if (drop && to !== d.from) this.onMovePage?.(d.from, to);
+  }
+
+  /** The gap the pointer is over: 0 is before the first page, pageCount after the last. */
+  private insertionAt(y: number) {
+    for (let i = 0; i < this.thumbs.length; i++) {
+      const r = this.thumbs[i].getBoundingClientRect();
+      if (y < r.top + r.height / 2) return i;
+    }
+    return this.thumbs.length;
+  }
+
+  private showDropLine(ins: number, from: number) {
+    const line = this.dropLine;
+    if (!line) return;
+    if (ins === from || ins === from + 1) {
+      line.hidden = true;
+      return;
+    }
+    const list = line.parentElement!;
+    const lr = list.getBoundingClientRect();
+    const before = this.thumbs[ins - 1]?.getBoundingClientRect();
+    const after = this.thumbs[ins]?.getBoundingClientRect();
+    const y = before && after ? (before.bottom + after.top) / 2 : after ? after.top - 2 : before!.bottom + 2;
+    line.style.transform = `translateY(${Math.round(y - lr.top - 1)}px)`;
+    line.hidden = false;
+  }
+
+  /** Scrolls the page list while dragging near its top or bottom edge. */
+  private autoScroll(y: number) {
+    clearInterval(this.scrollTimer);
+    const r = this.body.getBoundingClientRect();
+    const edge = 36;
+    const v = y < r.top + edge ? -1 : y > r.bottom - edge ? 1 : 0;
+    if (!v) return;
+    this.scrollTimer = setInterval(() => {
+      this.body.scrollBy(0, v * 12);
+      const d = this.drag;
+      if (!d?.on) return clearInterval(this.scrollTimer);
+      d.ins = this.insertionAt(y);
+      this.showDropLine(d.ins, d.from);
+    }, 30) as unknown as number;
   }
 
   private async renderThumb(i: number, gen: number) {
@@ -162,5 +312,20 @@ export class Sidebar {
       return ul;
     };
     this.body.append(render(outline, 0));
+  }
+}
+
+function noteIcon(n: Note): string {
+  switch (n.kind) {
+    case 'ink': return 'pen';
+    case 'highlight':
+    case 'texthl': return 'highlighter';
+    case 'text': return 'text';
+    case 'equation': return 'equation';
+    case 'graph': return 'graph';
+    case 'image': return 'image';
+    case 'shape':
+      return ({ Rectangle: 'rect', Ellipse: 'ellipse', Triangle: 'triangle', Line: 'line', Arrow: 'arrow' } as Record<string, string>)[n.label] ?? 'shape';
+    default: return 'annotate';
   }
 }

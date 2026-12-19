@@ -11,16 +11,22 @@ import { makeEquation } from './math/latex';
 import { applyLock, readLock, type Lock } from './pdf/security';
 import { PDFDocument } from '@cantoo/pdf-lib';
 import { CanvasView, type CanvasBg } from './canvas/canvasView';
-import { readInk, writeInk, type CanvasMeta } from './pdf/pdfio';
+import { dropUnreachable, readInk, writeInk, type CanvasMeta } from './pdf/pdfio';
 import { CELL, displayedSize, drawTemplate, insertPage, makePagesPdf, setUserUnit, sizeFromChoice, type NewDocSpec } from './pdf/templates';
 import { insertPageDialog, newDocDialog } from './ui/pageDialogs';
 import { pdfjsLib } from './pdf/pdfjs';
+import { describePages, extractPages, insertPdf, parsePageRange, unmarkInk } from './pdf/combine';
 import { DocViewer } from './pdf/viewer';
+import { movePage as movePageInDoc } from './pdf/templates';
+import { TabBar } from './ui/tabbar';
 import { clear, h, icon } from './ui/dom';
 import { equationDialog, graphDialog } from './ui/mathDialogs';
+import { collectNotes, notesToMarkdown, type Note, type PageText } from './notes';
 import { closeMenu, showDialog, showMenu, toast, type MenuItem } from './ui/overlay';
 import { Rail } from './ui/rail';
 import { Sidebar } from './ui/sidebar';
+import { TextBar } from './ui/textBar';
+import { selectedTextRects } from './canvas/textHighlight';
 
 declare global {
   interface Window {
@@ -40,6 +46,22 @@ interface OpenDoc {
   lock?: Lock | null;
 }
 
+/** One open document: its own viewer, annotations, rail and sidebar. Only the active tab is shown. */
+interface DocTab {
+  id: number;
+  pane: HTMLElement;
+  container: HTMLDivElement;
+  view: DocViewer;
+  ann: Annotations;
+  rail: Rail;
+  sidebar: Sidebar;
+  quick: HTMLButtonElement[];
+  doc: OpenDoc | null;
+  dirty: boolean;
+  /** Set while the document is an infinite canvas. */
+  canvas: CanvasView | null;
+}
+
 /** Blank space around an infinite canvas drawing when it is saved as a page. */
 const CANVAS_MARGIN = 24;
 
@@ -47,15 +69,25 @@ const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 
 export class App {
   private root = document.getElementById('app')!;
-  private doc: OpenDoc | null = null;
-  private dirty = false;
   private busy = false;
-  private view!: DocViewer;
-  private ann!: Annotations;
-  private rail!: Rail;
-  private sidebar!: Sidebar;
-  /** Set while the document is an infinite canvas. */
-  private canvas: CanvasView | null = null;
+  private textBar!: TextBar;
+  private tabs: DocTab[] = [];
+  private tab!: DocTab;
+  private nextTabId = 1;
+  private tabbar!: TabBar;
+  /** Files opened from outside (Explorer, other windows) wait here while another one loads. */
+  private openQueue: Promise<void> = Promise.resolve();
+  private closingWindow = false;
+  // The active tab's document and tools. Everything below works on the active tab.
+  private get doc() { return this.tab.doc; }
+  private set doc(d: OpenDoc | null) { this.tab.doc = d; }
+  private get dirty() { return this.tab.dirty; }
+  private get view() { return this.tab.view; }
+  private get ann() { return this.tab.ann; }
+  private get rail() { return this.tab.rail; }
+  private get sidebar() { return this.tab.sidebar; }
+  private get canvas() { return this.tab.canvas; }
+  private set canvas(c: CanvasView | null) { this.tab.canvas = c; }
   private el = {} as {
     titlebar: HTMLElement;
     name: HTMLElement;
@@ -72,6 +104,7 @@ export class App {
     searchBtn: HTMLButtonElement;
     more: HTMLButtonElement;
     stage: HTMLElement;
+    /** The active tab's scrolling area. */
     container: HTMLDivElement;
     start: HTMLElement;
     recent: HTMLElement;
@@ -86,22 +119,9 @@ export class App {
   async init() {
     loadToolSettings();
     this.buildShell();
-    this.view = new DocViewer(this.el.container, this.el.container.querySelector('.pdfViewer') as HTMLDivElement);
-    this.ann = new Annotations(this.view);
-    this.sidebar = new Sidebar(this.view);
-    this.el.stage.before(this.sidebar.el);
-    this.sidebar.onPageMenu = (i, x, y) => this.pageMenu(i + 1, x, y);
-    this.rail = new Rail(this.el.stage, this.ann, {
-      equation: () => void this.insertEquation(),
-      graph: () => void this.insertGraph(),
-      image: anchor => void this.imageMenu(anchor),
-      edit: o => void this.editObject(this.ann.active!, o),
-      done: () => this.setAnnotating(false),
-      activate: t => this.useTool(t),
-    });
-    this.el.quick.append(...this.rail.quickButtons(['pen', 'highlighter', 'eraser']));
-    this.wireViewer();
-    this.wireAnnotations();
+    this.applyPageColor();
+    this.textBar = new TextBar(this.el.stage, () => this.el.container, () => !!this.doc && !this.canvas && !this.ann.annotating, c => void this.highlightText(c));
+    this.activate(this.createTab());
     this.wireWindow();
     const init = await api.initial();
     this.root.classList.toggle('dev', !!init.dev);
@@ -163,8 +183,7 @@ export class App {
       h('div', { class: 'tb-right' }, this.el.searchBtn, h('div', { class: 'annot-group doc-only' }, this.el.quick, this.el.annotBtn), this.el.saveBtn, this.el.more, h('div', { class: 'wco' })),
     );
 
-    // Stage: the scrolling document, find bar, start screen and overlays.
-    this.el.container = h('div', { class: 'doc-scroll', tabindex: '0' }, h('div', { class: 'pdfViewer' })) as HTMLDivElement;
+    // Stage: one pane per tab (scrolling document and tools), find bar, start screen and overlays.
     this.el.findInput = h('input', { type: 'search', class: 'find-in', placeholder: 'Find in document', 'aria-label': 'Find in document', spellcheck: false });
     this.el.findCount = h('span', { class: 'find-count' });
     const caseBtn = h('button', { type: 'button', class: 'fb toggle', title: 'Match case', 'aria-pressed': 'false' }, icon('caseSensitive', 17));
@@ -206,11 +225,21 @@ export class App {
     this.el.loading.hidden = true;
     this.el.drop = h('div', { class: 'drop' }, h('div', { class: 'drop-card' }, icon('file', 28), h('span', {}, 'Drop to open')));
     this.el.drop.hidden = true;
-    this.el.stage = h('main', { class: 'stage' }, this.el.container, this.el.findbar, this.el.start, this.el.loading, this.el.drop);
+    this.el.stage = h('main', { class: 'stage' }, this.el.findbar, this.el.start, this.el.loading, this.el.drop);
 
+    this.tabbar = new TabBar({
+      select: id => this.selectTab(id),
+      close: id => void this.closeTab(this.tabs.find(t => t.id === id)),
+      closeOthers: id => void this.closeOtherTabs(id),
+      showInFolder: id => {
+        const p = this.tabs.find(t => t.id === id)?.doc?.path;
+        if (p) void api.showInFolder(p);
+      },
+      open: () => void this.openDialog(),
+    });
     const body = h('div', { class: 'body' }, this.el.stage);
     clear(this.root);
-    this.root.append(this.el.titlebar, body);
+    this.root.append(this.el.titlebar, this.tabbar.el, body);
     this.root.classList.add('no-doc');
   }
 
@@ -248,21 +277,232 @@ export class App {
     this.el.recent.append(h('div', { class: 'recent-head' }, 'Recent'), ul);
   }
 
+  // ================================================================== tabs
+
+  /** A new, empty tab. It is not shown until it is activated. */
+  private createTab(): DocTab {
+    const container = h('div', { class: 'doc-scroll', tabindex: '0' }, h('div', { class: 'pdfViewer' })) as HTMLDivElement;
+    const pane = h('div', { class: 'tab-pane' }, container);
+    pane.hidden = true;
+    this.el.findbar.before(pane);
+    const view = new DocViewer(container, container.querySelector('.pdfViewer') as HTMLDivElement);
+    const ann = new Annotations(view);
+    const sidebar = new Sidebar(view);
+    sidebar.onPageMenu = (i, x, y) => this.pageMenu(i + 1, x, y);
+    sidebar.onMovePage = (from, to) => void this.movePage(from + 1, to + 1);
+    sidebar.notesSource = () => this.notes();
+    sidebar.onJumpToNote = n => void this.jumpToNote(n);
+    sidebar.onExportNotes = () => void this.exportNotes();
+    this.textBar.watch(container);
+    const rail = new Rail(pane, ann, {
+      equation: () => void this.insertEquation(),
+      graph: () => void this.insertGraph(),
+      image: anchor => void this.imageMenu(anchor),
+      edit: o => void this.editObject(this.ann.active!, o),
+      done: () => this.setAnnotating(false),
+      activate: t => this.useTool(t),
+    });
+    const quick = rail.quickButtons(['pen', 'highlighter', 'eraser']);
+    const tab: DocTab = { id: this.nextTabId++, pane, container, view, ann, rail, sidebar, quick, doc: null, dirty: false, canvas: null };
+    // New tabs open next to the current one.
+    const at = this.tab ? this.tabs.indexOf(this.tab) + 1 : this.tabs.length;
+    this.tabs.splice(at, 0, tab);
+    this.wireViewer(tab);
+    this.wireAnnotations(tab);
+    return tab;
+  }
+
+  /** Shows a tab and points the title bar, find bar and shortcuts at its document. */
+  private activate(tab: DocTab) {
+    const prev = this.tab; // undefined at start-up; may be a tab that was just closed
+    const old = this.tabs.includes(prev) ? prev : null;
+    if (old && old !== tab) {
+      if (!this.el.findbar.hidden) this.closeFind();
+      closeMenu();
+      old.ann.setSpace(false);
+      old.pane.hidden = true;
+      old.sidebar.el.remove();
+    }
+    this.tab = tab;
+    tab.pane.hidden = false;
+    if (!tab.sidebar.el.isConnected) this.el.stage.before(tab.sidebar.el);
+    this.el.container = tab.container;
+    this.el.quick.replaceChildren(...tab.quick);
+    this.root.classList.toggle('is-canvas', !!tab.canvas);
+    if (prev && prev !== tab) this.showActive();
+    this.renderTabs();
+  }
+
+  /** Brings the title bar up to date with the active tab after a switch. */
+  private showActive() {
+    const tab = this.tab;
+    const d = tab.doc;
+    if (!d) {
+      this.syncAnnotateUi(false);
+      void this.showStart();
+      return;
+    }
+    this.root.classList.remove('no-doc');
+    this.el.start.hidden = true;
+    this.el.name.textContent = d.name;
+    this.el.name.title = d.path || 'Not saved yet';
+    api.setTitle(`${d.name} – Ink PDF`);
+    this.showDirty();
+    this.syncAnnotateUi(tab.ann.annotating);
+    if (tab.canvas) {
+      this.updateZoomLabel();
+      this.updateFitBtn();
+      tab.canvas.host.focus();
+      return;
+    }
+    const v = tab.view;
+    // The window may have been resized while the tab was hidden: refit and redraw.
+    const sv = v.scaleValue;
+    if (typeof sv === 'string' && sv && !Number.isFinite(Number(sv))) v.setScale(sv as any);
+    v.viewer.update();
+    this.el.pageCount.textContent = `/ ${v.pageCount}`;
+    this.el.pageIn.value = String(v.page);
+    this.updateZoomLabel();
+    this.updateFitBtn();
+    if (this.root.classList.contains('side-open')) tab.sidebar.build();
+    tab.container.focus();
+  }
+
+  private selectTab(id: number) {
+    const t = this.tabs.find(x => x.id === id);
+    if (!t || t === this.tab || this.busy) return;
+    this.activate(t);
+  }
+
+  /** Next (1) or previous (-1) tab, wrapping around. */
+  private cycleTab(dir: 1 | -1) {
+    if (this.tabs.length < 2 || this.busy) return;
+    const i = this.tabs.indexOf(this.tab);
+    this.activate(this.tabs[(i + dir + this.tabs.length) % this.tabs.length]);
+  }
+
+  private renderTabs() {
+    this.tabbar.render(this.tabs.map(t => ({
+      id: t.id,
+      name: t.doc?.name ?? (t === this.tab && this.busy ? 'Opening…' : 'New tab'),
+      path: t.doc?.path ?? '',
+      dirty: t.dirty,
+    })), this.tab.id);
+    this.root.classList.toggle('has-tabs', this.tabs.length > 1);
+  }
+
+  /** Tells the main process which files this window has open and whether any has unsaved changes. */
+  private syncWindow() {
+    api.setFiles(this.tabs.map(t => t.doc?.path ?? '').filter(Boolean));
+    api.setDirty(this.tabs.some(t => t.dirty));
+  }
+
+  /** Asks to save a tab with unsaved changes. Resolves false when the user cancels. */
+  private async confirmClose(tab: DocTab): Promise<boolean> {
+    if (!tab.dirty || !tab.doc) return true;
+    if (tab !== this.tab) this.activate(tab);
+    const choice = await showDialog({
+      title: `Save changes to ${tab.doc.name}?`,
+      body: h('p', { class: 'msg' }, 'Your annotations will be lost if you don’t save them.'),
+      actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'discard', label: 'Don’t save' }, { id: 'save', label: 'Save', primary: true }],
+    });
+    if (choice === 'save') return this.save();
+    return choice === 'discard';
+  }
+
+  /** Closes a tab, asking to save first. The last tab goes back to the start screen. */
+  async closeTab(tab: DocTab | undefined = this.tab): Promise<boolean> {
+    if (!tab || this.busy) return false;
+    if (!(await this.confirmClose(tab))) return false;
+    this.discardTab(tab);
+    return true;
+  }
+
+  private async closeOtherTabs(id: number) {
+    for (const t of [...this.tabs]) {
+      if (t.id === id) continue;
+      if (!(await this.closeTab(t))) return;
+    }
+    this.selectTab(id);
+  }
+
+  /** Removes a tab without asking. */
+  private discardTab(tab: DocTab) {
+    tab.view.close();
+    tab.ann.reset({});
+    tab.canvas?.dispose();
+    tab.canvas = null;
+    tab.doc = null;
+    tab.dirty = false;
+    if (this.tabs.length === 1) {
+      // The window stays open on the start screen.
+      tab.ann.setAnnotating(false);
+      tab.rail.enabled = false;
+      this.root.classList.remove('is-canvas', 'annotating');
+      if (!this.el.findbar.hidden) this.closeFind();
+      this.showActive();
+      this.renderTabs();
+      this.syncWindow();
+      return;
+    }
+    const i = this.tabs.indexOf(tab);
+    this.tabs.splice(i, 1);
+    tab.rail.dispose();
+    tab.pane.remove();
+    tab.sidebar.el.remove();
+    if (tab === this.tab) this.activate(this.tabs[Math.min(i, this.tabs.length - 1)]);
+    else this.renderTabs();
+    this.syncWindow();
+  }
+
+  /** Closing the window: asks about each tab with unsaved changes, then closes. */
+  private async closeWindow() {
+    if (this.closingWindow) return;
+    this.closingWindow = true;
+    try {
+      // A save or page change may still be running: let it finish first.
+      for (let n = 0; this.busy && n < 600; n++) await new Promise(r => setTimeout(r, 100));
+      for (const t of [...this.tabs]) if (!(await this.confirmClose(t))) return;
+      api.closeNow();
+    } finally {
+      this.closingWindow = false;
+    }
+  }
+
+  /** Opens files one after another, so several arriving at once each get a tab. */
+  private queueOpen(p: string) {
+    this.openQueue = this.openQueue.then(async () => {
+      while (this.busy) await new Promise(r => setTimeout(r, 50));
+      await this.openPath(p);
+    });
+    return this.openQueue;
+  }
+
   // ================================================================== opening
 
   async openDialog() {
-    const p = await api.openDialog();
-    if (p) await this.openOrNewWindow(p);
+    // Each picked file opens in its own tab.
+    for (const p of (await api.openDialog()) ?? []) await this.queueOpen(p);
   }
 
-  private async openOrNewWindow(p: string) {
-    if (this.doc) await api.openInNewWindow(p);
-    else await this.openPath(p);
-  }
-
+  /** Opens a PDF in a new tab (or in this tab while it shows the start screen). */
   async openPath(p: string) {
     if (this.busy) return;
+    const same = this.tabs.find(t => t.doc?.path && t.doc.path.toLowerCase() === p.toLowerCase());
+    if (same) {
+      // Already open: show that tab.
+      this.activate(same);
+      return;
+    }
+    const prev = this.tab;
+    const fresh = !!this.doc;
     this.busy = true;
+    if (fresh) {
+      this.activate(this.createTab());
+      this.root.classList.add('no-doc');
+      this.syncAnnotateUi(false);
+    }
+    this.renderTabs();
     this.el.loading.hidden = false;
     this.el.start.hidden = true;
     try {
@@ -296,6 +536,7 @@ export class App {
       const locked = lock && lock !== 'unsupported' ? lock : null;
       if (locked) password ??= '';
       this.doc = { path: file.path, name: file.name, base: ink.base, password, hadInk: ink.found > 0 || Object.keys(ink.pages).length > 0 };
+      api.opened(file.path);
       if (ink.canvas) await this.enterCanvas(ink.pages[0] ?? [], ink.canvas);
       this.showDoc();
       this.doc.lock = locked;
@@ -307,11 +548,27 @@ export class App {
           actions: [{ id: 'ok', label: 'OK', primary: true }],
         });
       }
-      if (!this.doc) await this.showStart();
+      if (!this.doc) {
+        if (fresh) this.dropFreshTab(prev);
+        else await this.showStart();
+      }
     } finally {
       this.busy = false;
       this.el.loading.hidden = true;
+      this.renderTabs();
+      this.syncWindow();
     }
+  }
+
+  /** A new tab whose document didn't open goes away; the tab before it comes back. */
+  private dropFreshTab(prev: DocTab) {
+    const t = this.tab;
+    this.tabs.splice(this.tabs.indexOf(t), 1);
+    t.view.close();
+    t.rail.dispose();
+    t.pane.remove();
+    t.sidebar.el.remove();
+    this.activate(prev);
   }
 
   /** Title bar, rail and panels for the document that was just loaded. */
@@ -341,7 +598,8 @@ export class App {
 
   private afterPdfOpen() {
     const doc = this.view.doc!;
-    (doc.annotationStorage as any).onSetModified = () => this.setDirty(true);
+    const tab = this.tab;
+    (doc.annotationStorage as any).onSetModified = () => this.setDirty(true, tab);
     this.el.pageCount.textContent = `/ ${doc.numPages}`;
     if (this.root.classList.contains('side-open')) this.sidebar.build();
   }
@@ -351,14 +609,19 @@ export class App {
   async newDocDialog() {
     const spec = await newDocDialog();
     if (!spec) return;
-    // A window holds one document: a new one gets its own window when this one is busy.
-    if (this.doc) api.newWindow(spec);
-    else await this.newDocument(spec);
+    // A window with a document opens the new one in a new tab.
+    await this.newDocument(spec);
   }
 
   async newDocument(spec: NewDocSpec) {
-    if (this.busy || this.doc) return;
+    if (this.busy) return;
+    const prev = this.tab;
+    const fresh = !!this.doc;
     this.busy = true;
+    if (fresh) {
+      this.activate(this.createTab());
+      this.syncAnnotateUi(false);
+    }
     try {
       if (spec.kind === 'canvas') {
         this.doc = { path: '', name: 'Untitled canvas', base: new Uint8Array(), hadInk: false };
@@ -373,9 +636,12 @@ export class App {
     } catch (err) {
       this.doc = null;
       await showDialog({ title: 'Couldn’t create the PDF', body: h('p', { class: 'msg' }, friendlyError(err)), actions: [{ id: 'ok', label: 'OK', primary: true }] });
-      await this.showStart();
+      if (fresh) this.dropFreshTab(prev);
+      else await this.showStart();
     } finally {
       this.busy = false;
+      this.renderTabs();
+      this.syncWindow();
     }
   }
 
@@ -490,11 +756,20 @@ export class App {
     await this.changePages(doc => doc.removePage(i0), i => (i === i0 ? null : i > i0 ? i - 1 : i), Math.min(i0, this.view.pageCount - 2), `Page ${page} deleted`);
   }
 
+  /** Moves page `page` (1-based) so that it becomes page `to`. Its annotations move with it. */
+  async movePage(page: number, to: number) {
+    if (!this.doc || this.canvas || this.busy) return;
+    const n = this.view.pageCount;
+    const a = page - 1, b = Math.max(0, Math.min(n - 1, to - 1));
+    if (a < 0 || a >= n || a === b) return;
+    await this.changePages(doc => movePageInDoc(doc, a, b), i => (i === a ? b : a < b && i > a && i <= b ? i - 1 : b < a && i >= b && i < a ? i + 1 : i), b, `Page ${page} moved to ${b + 1}`);
+  }
+
   /**
    * Edits the page list of the base document, moves annotations with their pages and reloads.
    * The change is part of the next save; a toast offers to undo it.
    */
-  private async changePages(edit: (doc: PDFDocument) => void, remap: (i: number) => number | null, goTo: number, label: string) {
+  private async changePages(edit: (doc: PDFDocument) => void, remap: (i: number) => number | null, goTo: number, label: string, extra: Record<number, string[]> = {}) {
     const d = this.doc!;
     this.busy = true;
     try {
@@ -504,6 +779,8 @@ export class App {
       const base = (pdfDoc.annotationStorage as any).size > 0 ? await pdfDoc.saveDocument() : d.base;
       const doc = await PDFDocument.load(base, { updateMetadata: false, ignoreEncryption: true, password: d.password } as any);
       edit(doc);
+      // A deleted page's content and pictures would otherwise stay in the file.
+      dropUnreachable(doc);
       const next = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
       const before = this.ann.snapshot();
       const page = this.view.page - 1;
@@ -512,14 +789,147 @@ export class App {
         const j = remap(i);
         if (j !== null) pages[j] = list;
       }
+      // Annotations that arrive with new pages (pages added from another PDF).
+      Object.assign(pages, extra);
       await this.reloadPdf(next, pages, goTo);
       this.setDirty(true);
+      // Undo belongs to this tab: if another tab is showing, switch back first.
+      const tab = this.tab;
       toast(label, 6000, {
         label: 'Undo',
-        run: () => void this.reloadPdf(base, Object.fromEntries(before), page).then(() => this.setDirty(true)),
+        run: () => {
+          if (this.busy || !this.tabs.includes(tab) || tab.doc !== d) return;
+          if (this.tab !== tab) this.activate(tab);
+          void this.reloadPdf(base, Object.fromEntries(before), page).then(() => this.setDirty(true, tab));
+        },
       });
     } catch (err) {
       await showDialog({ title: 'Couldn’t change the pages', body: h('p', { class: 'msg' }, friendlyError(err)), actions: [{ id: 'ok', label: 'OK', primary: true }] });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // ================================================================== merge and split
+
+  /** Adds all pages of one or more other PDFs (merge). Their Ink PDF annotations stay editable. */
+  async addPagesFromPdf() {
+    if (!this.doc || this.canvas || this.busy) return;
+    const files = await api.pickPdfs();
+    if (!files.length) return;
+    const fail = (msg: string) => showDialog({ title: 'Couldn’t add the pages', body: h('p', { class: 'msg' }, msg), actions: [{ id: 'ok', label: 'OK', primary: true }] });
+    const srcs: { doc: PDFDocument; pages: Record<number, string[]>; count: number; name: string }[] = [];
+    for (const f of files) {
+      if (!isPdf(f.bytes)) return void (await fail(`${f.name} is not a PDF.`));
+      try {
+        const ink = await readInk(f.bytes);
+        // An infinite canvas file keeps its drawing as ordinary annotations: its editable data is for a canvas, not a page.
+        const doc = await PDFDocument.load(ink.canvas ? f.bytes : ink.base, { updateMetadata: false, ignoreEncryption: true } as any);
+        if (doc.isEncrypted) return void (await fail(`${f.name} is protected by a password. Open it in Ink PDF and save a copy (copies are saved without the password), then add the copy.`));
+        if (ink.canvas) unmarkInk(doc);
+        srcs.push({ doc, pages: ink.canvas ? {} : ink.pages, count: doc.getPageCount(), name: f.name });
+      } catch (err) {
+        return void (await fail(`${f.name}: ${friendlyError(err)}`));
+      }
+    }
+    const added = srcs.reduce((s, x) => s + x.count, 0);
+    if (!added) return;
+    const cur = this.view.page, total = this.view.pageCount;
+    const where = h('select', { class: 'field small', 'aria-label': 'Position' },
+      h('option', { value: 'after', selected: true }, `After page ${cur}`),
+      h('option', { value: 'start' }, 'At the start'),
+      h('option', { value: 'end', disabled: cur === total }, 'At the end'));
+    const what = srcs.length === 1 ? srcs[0].name : `${srcs.length} files`;
+    const body = h('div', { class: 'stack' },
+      h('p', { class: 'msg' }, `${added === 1 ? '1 page' : `${added} pages`} from ${what}. The files themselves are not changed.`),
+      h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Add'), where));
+    const r = await showDialog({ title: 'Add pages from PDF', body, actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Add pages', primary: true }] });
+    if (r !== 'ok') return;
+    const at = where.value === 'start' ? 0 : where.value === 'end' ? total : cur;
+    const extra: Record<number, string[]> = {};
+    let off = at;
+    for (const s of srcs) {
+      for (const [k, list] of Object.entries(s.pages)) if (Number(k) < s.count) extra[off + Number(k)] = list;
+      off += s.count;
+    }
+    await this.changePages(doc => {
+      let n = at;
+      for (const s of srcs) n += insertPdf(doc, s.doc, n);
+    }, i => (i >= at ? i + added : i), at, `${added === 1 ? '1 page' : `${added} pages`} added from ${what}`, extra);
+  }
+
+  /** Copies chosen pages, with their annotations, into new PDF files (split). The open file is not changed. */
+  async extractPagesFlow(preset?: string) {
+    if (!this.doc || this.canvas || this.busy) return;
+    const total = this.view.pageCount;
+    const range = h('input', { type: 'text', class: 'field', value: preset ?? String(this.view.page), 'aria-label': 'Pages', placeholder: 'For example 1-3, 5' });
+    const mode = h('select', { class: 'field small', 'aria-label': 'Output' },
+      h('option', { value: 'one', selected: true }, 'One PDF with these pages'),
+      h('option', { value: 'each' }, 'One PDF for each page'));
+    const err = h('p', { class: 'error' });
+    let idx: number[] | null = null;
+    const body = h('div', { class: 'stack' },
+      h('p', { class: 'msg' }, `Pages of ${total}: type numbers and ranges, like 1-3, 5. The open file is not changed.`),
+      range, h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Save as'), mode), err);
+    range.addEventListener('input', () => (err.textContent = ''));
+    range.addEventListener('keydown', e => {
+      if (e.key === 'Enter') (range.closest('dialog')!.querySelector('.primary') as HTMLButtonElement).click();
+    });
+    const r = await showDialog({
+      title: 'Extract pages', body,
+      actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Extract…', primary: true }],
+      onAction: id => {
+        if (id !== 'ok') return true;
+        idx = parsePageRange(range.value, total);
+        err.textContent = idx ? '' : `Use page numbers from 1 to ${total}, like 1-3, 5.`;
+        return !!idx;
+      },
+    });
+    if (r !== 'ok' || !idx) return;
+    const pick: number[] = idx;
+    const d = this.doc;
+    this.busy = true;
+    try {
+      this.ann.finishEditing();
+      const pdfDoc = this.view.doc!;
+      const base = (pdfDoc.annotationStorage as any).size > 0 ? await pdfDoc.saveDocument() : d.base;
+      const snap = this.ann.snapshot();
+      const build = async (list: number[]) => {
+        const bytes = await extractPages(base, list, d.password);
+        const pages = new Map<number, string[]>(), transforms = new Map<number, number[]>();
+        for (const [k, i] of list.entries()) {
+          const objs = snap.get(i);
+          if (!objs?.length) continue;
+          pages.set(k, objs);
+          transforms.set(k, await this.ann.baseTransform(i));
+        }
+        return pages.size ? writeInk({ base: bytes, pages, transforms }) : bytes;
+      };
+      const stem = d.name.replace(/\.pdf$/i, '');
+      const dir = d.path ? d.path.slice(0, d.path.length - d.name.length) : '';
+      const same = (a: string, b: string) => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
+      if (mode.value === 'one') {
+        const target = await api.saveAsDialog(`${dir}${stem} (pages ${describePages(pick)}).pdf`, 'Save extracted pages');
+        if (!target) return;
+        if (d.path && same(target, d.path)) {
+          await showDialog({ title: 'Pick another name', body: h('p', { class: 'msg' }, 'That is the file you have open. Extracted pages always go to a new file.'), actions: [{ id: 'ok', label: 'OK', primary: true }] });
+          return;
+        }
+        const w = await api.writeCopy(target, await build(pick));
+        if (!w.ok) throw new Error(w.error);
+        toast(`${pick.length === 1 ? '1 page' : `${pick.length} pages`} saved to ${target.split(/[\\/]/).pop()}`);
+      } else {
+        const folder = await api.pickFolder('Choose a folder for the pages');
+        if (!folder) return;
+        const sep = folder.includes('\\') ? '\\' : '/';
+        for (const i of pick) {
+          const w = await api.writeCopy(`${folder}${sep}${stem} (page ${i + 1}).pdf`, await build([i]), true);
+          if (!w.ok) throw new Error(w.error);
+        }
+        toast(`${pick.length === 1 ? '1 file' : `${pick.length} files`} saved to ${folder.split(/[\\/]/).pop()}`);
+      }
+    } catch (e) {
+      await showDialog({ title: 'Couldn’t extract the pages', body: h('p', { class: 'msg' }, friendlyError(e)), actions: [{ id: 'ok', label: 'OK', primary: true }] });
     } finally {
       this.busy = false;
     }
@@ -544,15 +954,25 @@ export class App {
       { label: 'Insert page before…', icon: 'pageAdd', action: () => void this.insertPageFlow(page, 'before') },
       { label: 'Insert page after…', icon: 'pageAdd', action: () => void this.insertPageFlow(page, 'after') },
       { separator: true },
+      { label: 'Move page up', icon: 'chevronUp', disabled: page <= 1, action: () => void this.movePage(page, page - 1) },
+      { label: 'Move page down', icon: 'chevronDown', disabled: page >= this.view.pageCount, action: () => void this.movePage(page, page + 1) },
+      { separator: true },
       { label: 'Delete page', icon: 'pageRemove', disabled: this.view.pageCount <= 1, action: () => void this.deletePage(page) },
     ]);
   }
 
   // ================================================================== saving
 
-  private setDirty(d: boolean) {
-    this.dirty = d;
-    api.setDirty(d);
+  private setDirty(d: boolean, tab = this.tab) {
+    const changed = tab.dirty !== d;
+    tab.dirty = d;
+    if (tab === this.tab) this.showDirty();
+    if (changed) this.renderTabs();
+    this.syncWindow();
+  }
+
+  private showDirty() {
+    const d = this.dirty;
     this.el.state.textContent = d ? 'Edited' : '';
     this.el.state.classList.toggle('on', d);
     this.el.saveBtn.classList.toggle('attention', d);
@@ -620,6 +1040,7 @@ export class App {
       this.el.name.title = target;
       api.setTitle(`${this.doc.name} – Ink PDF`);
       this.setDirty(false);
+      this.renderTabs();
       toast('Saved as ' + this.doc.name);
       return true;
     } catch (err) {
@@ -647,11 +1068,104 @@ export class App {
   setAnnotating(on: boolean) {
     if (on && !this.doc) return;
     this.ann.setAnnotating(on);
+    this.syncAnnotateUi(on);
+    if (!on) this.el.container.focus();
+  }
+
+  private syncAnnotateUi(on: boolean) {
     this.root.classList.toggle('annotating', on);
     this.el.annotBtn.classList.toggle('on', on);
     this.el.annotBtn.setAttribute('aria-pressed', String(on));
     this.el.annotBtn.title = on ? 'Finish annotating (Esc)' : 'Annotate (A)';
-    if (!on) this.el.container.focus();
+    this.textBar?.update();
+  }
+
+  /** Highlights the selected text (reading mode). Returns false when no page text is selected. */
+  async highlightText(color?: string) {
+    if (!this.doc || this.canvas) return false;
+    const n = await this.ann.highlightSelection(color);
+    this.textBar.hide();
+    return n > 0;
+  }
+
+  // ================================================================== notes list
+
+  /** All annotations of the document, in page and reading order. */
+  async notes(): Promise<Note[]> {
+    const doc = this.view.doc;
+    if (!doc || this.canvas) return [];
+    const texts = new Map<number, Promise<PageText | null>>();
+    const pageText = (i: number) => {
+      let p = texts.get(i);
+      if (!p) {
+        p = (async () => {
+          const page = await doc.getPage(i + 1);
+          const vp = page.getViewport({ scale: 1 });
+          const tc = await page.getTextContent();
+          return { items: tc.items.filter((it: any) => 'str' in it) as any, toScene: (x: number, y: number) => vp.convertToViewportPoint(x, y) as [number, number] };
+        })().catch(() => null);
+        texts.set(i, p);
+      }
+      return p;
+    };
+    return collectNotes(this.ann.snapshot(), pageText);
+  }
+
+  /** Scrolls a note into view and marks it briefly; while annotating with Select, selects it. */
+  async jumpToNote(n: Note) {
+    const doc = this.view.doc;
+    if (!doc || this.canvas || n.page >= this.view.pageCount) return;
+    const page = await doc.getPage(n.page + 1);
+    const vp1 = page.getViewport({ scale: 1 });
+    const [ux0, uy0] = vp1.convertToPdfPoint(n.box.x0, n.box.y0);
+    const [ux1, uy1] = vp1.convertToPdfPoint(n.box.x1, n.box.y1);
+    this.view.page = n.page + 1;
+    await new Promise(r => requestAnimationFrame(r));
+    const pv = this.view.pageView(n.page);
+    if (!pv?.div || !pv.viewport) return;
+    const [ax, ay] = pv.viewport.convertToViewportPoint(ux0, uy0);
+    const [bx, by] = pv.viewport.convertToViewportPoint(ux1, uy1);
+    const x = Math.min(ax, bx), y = Math.min(ay, by), w = Math.abs(bx - ax), hgt = Math.abs(by - ay);
+    const div = pv.div as HTMLElement;
+    const dr = div.getBoundingClientRect(), cr = this.el.container.getBoundingClientRect();
+    const top = dr.top + div.clientTop + y, left = dr.left + div.clientLeft + x;
+    this.el.container.scrollBy({
+      top: top + hgt / 2 - (cr.top + cr.height / 3),
+      left: left < cr.left || left + w > cr.right ? left + w / 2 - (cr.left + cr.width / 2) : 0,
+    });
+    div.querySelector('.note-flash')?.remove();
+    const flash = h('div', { class: 'note-flash', style: { left: x - 3 + 'px', top: y - 3 + 'px', width: w + 6 + 'px', height: hgt + 6 + 'px' } });
+    div.append(flash);
+    setTimeout(() => flash.remove(), 1700);
+    if (this.ann.annotating && this.ann.toolName === 'select') {
+      const l = await this.ann.ensureLayer(n.page);
+      const o = l?.canvas.getObjects().find(o => o.id === n.id);
+      if (l && o && o.selectable !== false) {
+        l.canvas.setActiveObject(o);
+        l.canvas.requestRenderAll();
+        this.ann.onSelection(l);
+      }
+    }
+  }
+
+  /** Opens the sidebar on its Notes tab. */
+  showNotes() {
+    if (!this.doc || this.canvas) return;
+    this.root.classList.add('side-open');
+    this.el.sideBtn.classList.add('on');
+    this.sidebar.showNotes();
+  }
+
+  /** Saves the notes list as Markdown. */
+  async exportNotes() {
+    if (!this.doc) return;
+    this.ann.finishEditing();
+    const notes = await this.notes();
+    const md = notesToMarkdown(this.doc.name, notes);
+    const suggested = this.doc.path ? this.doc.path.replace(/(\.pdf)?$/i, ' notes.md') : this.doc.name + ' notes.md';
+    const r = await api.exportText(suggested, md);
+    if (r.ok) toast(`Notes saved to ${r.path!.split(/[\\/]/).pop()}`);
+    else if (r.error) toast('Couldn’t save the notes: ' + r.error, 5000);
   }
 
   /** Annotate button and A key: full annotation mode with the rail, or finish annotating. */
@@ -736,27 +1250,38 @@ export class App {
 
   // ================================================================== viewer wiring
 
-  private wireViewer() {
-    const bus = this.view.eventBus;
+  /** Viewer events of one tab; the title bar only follows the active tab. */
+  private wireViewer(tab: DocTab) {
+    const bus = tab.view.eventBus;
+    const active = () => tab === this.tab;
     bus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => {
-      if (document.activeElement !== this.el.pageIn) this.el.pageIn.value = String(pageNumber);
+      if (active() && document.activeElement !== this.el.pageIn) this.el.pageIn.value = String(pageNumber);
     });
     bus.on('scalechanging', ({ scale }: { scale: number }) => {
+      if (!active()) return;
       (this.el.zoomBtn.firstChild as HTMLElement).textContent = Math.round(scale * 100) + '%';
       this.updateFitBtn();
-      this.rail.positionSelbar();
+      tab.rail.positionSelbar();
     });
-    bus.on('updatefindmatchescount', ({ matchesCount }: any) => this.showFindCount(matchesCount));
+    bus.on('updatefindmatchescount', ({ matchesCount }: any) => {
+      if (active()) this.showFindCount(matchesCount);
+    });
     bus.on('updatefindcontrolstate', ({ state, matchesCount }: any) => {
+      if (!active()) return;
       this.showFindCount(matchesCount);
       this.el.findbar.classList.toggle('notfound', state === 1 && !!this.el.findInput.value);
     });
-    this.el.container.addEventListener('scroll', () => this.rail.positionSelbar(), { passive: true });
+    tab.container.addEventListener('scroll', () => tab.rail.positionSelbar(), { passive: true });
   }
 
-  private wireAnnotations() {
-    this.ann.on('change', () => this.setDirty(true));
-    this.ann.on('edit', ({ layer, obj }: { layer: PageLayer; obj: FabricObject }) => void this.editObject(layer, obj));
+  private wireAnnotations(tab: DocTab) {
+    let notesTimer = 0;
+    tab.ann.on('change', () => {
+      this.setDirty(true, tab);
+      clearTimeout(notesTimer);
+      notesTimer = setTimeout(() => tab.sidebar.refreshNotes(), 250) as unknown as number;
+    });
+    tab.ann.on('edit', ({ layer, obj }: { layer: PageLayer; obj: FabricObject }) => void this.editObject(layer, obj));
   }
 
   private toggleSidebar() {
@@ -819,6 +1344,7 @@ export class App {
       { label: 'Open…', icon: 'folderOpen', hint: 'Ctrl+O', action: () => void this.openDialog() },
       { label: 'New PDF…', icon: 'newPdf', hint: 'Ctrl+Shift+N', action: () => void this.newDocDialog() },
       { label: 'New window', icon: 'newWindow', hint: 'Ctrl+N', action: () => api.newWindow() },
+      { label: 'Close tab', icon: 'close', hint: 'Ctrl+W', disabled: !has, action: () => void this.closeTab() },
       { separator: true },
       { label: 'Save', icon: 'save', hint: 'Ctrl+S', disabled: !has, action: () => void this.save() },
       { label: 'Save a copy…', hint: 'Ctrl+Shift+S', disabled: !has, action: () => void this.saveAs() },
@@ -829,15 +1355,19 @@ export class App {
       ] : [
         { label: 'Insert page…', icon: 'pageAdd', disabled: !has, action: () => void this.insertPageFlow() },
         { label: 'Delete this page', icon: 'pageRemove', disabled: !has || this.view.pageCount <= 1, action: () => void this.deletePage(this.view.page) },
+        { label: 'Add pages from PDF…', icon: 'newPdf', disabled: !has, action: () => void this.addPagesFromPdf() },
+        { label: 'Extract pages…', icon: 'file', disabled: !has, action: () => void this.extractPagesFlow() },
         { label: 'Rotate clockwise', icon: 'rotateRight', disabled: !has, action: () => this.view.rotate(90) },
         { label: 'Rotate counterclockwise', icon: 'rotateLeft', disabled: !has, action: () => this.view.rotate(-90) },
+        { label: 'Notes list', icon: 'annotate', disabled: !has, action: () => this.showNotes() },
+        { label: 'Export notes…', icon: 'export', disabled: !has, action: () => void this.exportNotes() },
       ]),
       { label: 'Full screen', icon: 'fullscreen', hint: 'F11', action: () => this.toggleFullScreen() },
       { label: 'Show in folder', icon: 'folderOpen', disabled: !has || !this.doc?.path, action: () => void api.showInFolder(this.doc!.path) },
       { separator: true },
       { label: 'Theme', icon: 'theme', action: () => this.themeMenu() },
+      { label: 'Page colour', icon: 'file', action: () => this.pageColorMenu() },
       { label: 'Keyboard shortcuts', icon: 'keyboard', hint: 'F1', action: () => this.showShortcuts() },
-      { label: 'Backups of saved files', icon: 'archive', action: () => void api.openBackups() },
       { label: 'About Ink PDF', icon: 'info', action: () => this.about() },
     ];
     showMenu(this.el.more, items);
@@ -862,12 +1392,36 @@ export class App {
     ]);
   }
 
+  /**
+   * Page colour on screen: normal, dark (pages shown inverted, colours kept), or dark only
+   * while the app theme is dark. Only the view changes: saving and printing are not affected.
+   */
+  private pageColorMenu() {
+    const cur = pageColor();
+    showMenu(this.el.more, [
+      { label: 'Normal', checked: cur === 'normal' ? true : undefined, action: () => this.setPageColor('normal') },
+      { label: 'Dark pages', checked: cur === 'dark' ? true : undefined, action: () => this.setPageColor('dark') },
+      { label: 'Dark with a dark theme', checked: cur === 'auto' ? true : undefined, action: () => this.setPageColor('auto') },
+    ]);
+  }
+
+  setPageColor(c: PageColor) {
+    localStorage.setItem('ink.pageColor', c);
+    this.applyPageColor();
+  }
+
+  private applyPageColor() {
+    const c = pageColor();
+    this.root.classList.toggle('pages-dark', c === 'dark');
+    this.root.classList.toggle('pages-auto', c === 'auto');
+  }
+
   private about() {
     void showDialog({
       title: 'About Ink PDF',
       body: h('div', { class: 'stack' },
         h('p', { class: 'msg' }, 'Ink PDF 1.0 — a clean PDF reader with annotation tools that stay out of the way.'),
-        h('p', { class: 'msg muted' }, 'Annotations are saved into the PDF as standard annotations, so other PDF readers show them too. Before a file is overwritten for the first time in a session, a copy is kept in the backups folder.'),
+        h('p', { class: 'msg muted' }, 'Annotations are saved into the PDF as standard annotations, so other PDF readers show them too.  Saving replaces the file: no older versions are kept.'),
       ),
       actions: [{ id: 'ok', label: 'Close', primary: true }],
     });
@@ -878,7 +1432,10 @@ export class App {
       ['Reading', [
         ['Ctrl+O', 'Open'], ['Ctrl+Shift+N', 'New PDF (pages or infinite canvas)'], ['Ctrl+S', 'Save'], ['Ctrl+Shift+S', 'Save a copy'], ['Ctrl+P', 'Print'],
         ['Ctrl+F · F3', 'Find · next match'], ['Ctrl + wheel · Ctrl+= / −', 'Zoom'], ['Ctrl+0', 'Fit to width'],
-        ['Page Up / Down · Home / End', 'Move through pages'], ['Ctrl+G', 'Go to page'],
+        ['Page Up / Down · Home / End', 'Move through pages'], ['Ctrl+G', 'Go to page'], ['H', 'Highlight selected text'],
+      ]],
+      ['Tabs', [
+        ['Ctrl+O', 'Open a PDF in a new tab'], ['Ctrl+Tab · Ctrl+Shift+Tab', 'Next tab · previous tab'], ['Ctrl+W', 'Close tab'],
       ]],
       ['Annotating', [
         ['A', 'Show or hide the tools'], ['V · L', 'Select · lasso'], ['P · H · E', 'Pen · highlighter · eraser'], ['S · T', 'Shapes · text'],
@@ -933,10 +1490,8 @@ export class App {
   // ================================================================== window, keyboard, drag and drop
 
   private wireWindow() {
-    api.on('app:open-file', (p: string) => void this.openOrNewWindow(p));
-    api.on('app:save-and-close', async () => {
-      if (await this.save()) api.closeNow();
-    });
+    api.on('app:open-file', (p: string) => void this.queueOpen(p));
+    api.on('app:close-request', () => void this.closeWindow());
     api.on('app:theme', (t: string) => localStorage.setItem('ink.theme', t));
 
     window.addEventListener('keydown', e => this.onKey(e, true));
@@ -974,11 +1529,10 @@ export class App {
         for (const f of imgs) await this.insertImage(f);
         return;
       }
-      for (const [i, f] of pdfs.entries()) {
+      // Each dropped PDF opens in its own tab.
+      for (const f of pdfs) {
         const p = api.pathForFile(f);
-        if (!p) continue;
-        if (i === 0) await this.openOrNewWindow(p);
-        else await api.openInNewWindow(p);
+        if (p) await this.queueOpen(p);
       }
     });
   }
@@ -1028,6 +1582,8 @@ export class App {
     if (e.key === 'F1') return run(() => this.showShortcuts());
     if (e.key === 'F11') return run(() => this.toggleFullScreen());
     if (!this.doc) return;
+    if (ctrl && e.key === 'Tab') return run(() => this.cycleTab(e.shiftKey ? -1 : 1));
+    if (ctrl && (k === 'w' || e.key === 'F4')) return run(() => void this.closeTab());
     if (ctrl && e.shiftKey && k === 's') return run(() => void this.saveAs());
     if (ctrl && k === 's') return run(() => void this.save());
     if (ctrl && k === 'p') return run(() => void this.print());
@@ -1067,6 +1623,8 @@ export class App {
       if ((k === 'delete' || k === 'backspace') && this.ann.selection.length) return run(() => this.ann.deleteSelection());
     }
     if (ctrl || e.altKey) return;
+    // H with text selected while reading highlights that text; otherwise it picks the highlighter.
+    if (k === 'h' && !this.ann.annotating && !this.canvas && selectedTextRects(window.getSelection()).size) return run(() => void this.highlightText());
     const tools: Record<string, ToolName> = { v: 'select', p: 'pen', h: 'highlighter', e: 'eraser', s: 'shape', t: 'text' };
     if (tools[k]) return run(() => {
       // P, H and E behave like the title-bar quick tools: no rail. Other tools bring the rail.
@@ -1086,6 +1644,13 @@ export class App {
 }
 
 // ---------------------------------------------------------------- helpers
+
+type PageColor = 'normal' | 'dark' | 'auto';
+
+function pageColor(): PageColor {
+  const c = localStorage.getItem('ink.pageColor');
+  return c === 'dark' || c === 'auto' ? c : 'normal';
+}
 
 function isPdf(b: Uint8Array) {
   const head = new TextDecoder().decode(b.subarray(0, Math.min(1024, b.length)));

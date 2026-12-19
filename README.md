@@ -5,12 +5,12 @@ A clean PDF reader for Windows with annotation tools that stay out of the way un
 - Reading looks like Edge: one slim title bar, pages, find, zoom, rotate, thumbnails and contents.
 - Annotation tools sit in a floating rail on the right edge. It is hidden while you read. Move the pointer to the right edge to show it, or press **A** or click **Annotate**.
 - Pen, highlighter and eraser also sit in the top bar, next to **Annotate**, for one-click access.
-- **Ctrl+S** saves into the same PDF. The first save of each file in a session keeps a backup of the original.
+- **Ctrl+S** saves into the same PDF. The saved file is the only version: no backup copies are kept.
 - Annotations are saved as standard PDF annotations, so Edge, Acrobat and other readers show them. Ink PDF can still edit them later.
 
 ## 1. Install
 
-1. Download `Ink-PDF-Setup-1.0.2.exe` from the repository's **Releases** page, or build it (section 5).
+1. Download `Ink-PDF-Setup-1.0.3.exe` from the repository's **Releases** page, or build it (section 5).
 2. Run it.
 3. Windows SmartScreen may warn, because the installer is not signed. Click **More info**, then **Run anyway**.
 4. Choose the install folder (the default is your user folder, so no admin rights are needed).
@@ -28,20 +28,27 @@ PDFs you open in Edge from the web are not affected.
 | Task | How |
 |---|---|
 | Open a PDF | Ctrl+O, drag a file onto the window, or pick from Recent |
+| Several PDFs in one window | When a PDF is open, the next one opens in a new tab (Open, New PDF, drag and drop, or a PDF opened from Explorer). Click a tab or press Ctrl+Tab / Ctrl+Shift+Tab to switch. Ctrl+W or the × closes a tab and asks first if it has unsaved changes. Middle-click or right-click a tab for more. The tab bar shows only while two or more PDFs are open |
 | New PDF | **New PDF** on the start screen, More → New PDF, or Ctrl+Shift+N. Pick **Pages** (A4, Letter, A5, Legal; portrait or landscape; blank, lined, grid or dotted; up to 500 pages) or **Infinite canvas** (blank, dotted or grid) |
 | Add or remove pages | More → Insert page… / Delete this page, or right-click a page in the sidebar. The new page matches the current page's size unless you pick another. A toast offers Undo |
+| Reorder pages | Open the sidebar and drag a page thumbnail to its new place (a blue line shows where it lands), or right-click it → Move page up / down. Annotations move with their page. A toast offers Undo |
 | Find text | Ctrl+F, then Enter / Shift+Enter or F3 |
+| Highlight text | Select text with the mouse. A small bar appears: click **Highlight**, or one of its colours. Or press **H** while the text is selected. It is saved as a normal PDF highlight, so Edge, Acrobat and other readers show it |
 | Zoom | Ctrl+wheel, Ctrl+= / Ctrl+-, Ctrl+0 to reset, or the zoom menu |
 | Fit page / fit width | The ↕ / ↔ button (it shows what it will do next) |
 | Rotate the page | The rotate button, or the More menu |
 | Full screen | F11, or More → Full screen |
+| Dark pages | More → Page colour → **Dark pages** shows white paper as dark grey and black text as light, on screen only. Colours keep their hue. **Dark with a dark theme** does this only while the app theme is dark. Saved files and printing are not changed |
 | Go to page | Ctrl+G, or type in the page box |
 | Pages and contents | The sidebar button at the top left |
+| Notes list | More → Notes list, or the **Notes** tab in the sidebar. It lists every annotation by page, with its type, colour and text (highlights show the words they cover). Click one to jump to it. **Export…** (also in the More menu) saves the list as a Markdown file |
 | Start annotating | A or the **Annotate** button (shows the tool rail), or hover the right edge |
 | Quick pen / highlighter / eraser | The three buttons in the top bar, or P / H / E. These draw without opening the side rail. Esc or the Annotate button stops drawing |
 | Tool options | Click the active tool again (the options drop down under a top-bar button), or right-click any tool |
 | Save / save a copy | Ctrl+S / Ctrl+Shift+S |
 | Print | Ctrl+P |
+| Merge PDFs | More → Add pages from PDF…, pick one or more PDFs, then choose where the pages go (after this page, at the start or at the end). Their Ink PDF annotations stay editable. The files you pick are not changed. A toast offers Undo |
+| Split a PDF | More → Extract pages…, type the pages (like 1-3, 5), then save them as one new PDF or one PDF per page. Annotations go with their pages. The open file is not changed, and a file that already exists in the folder is never replaced |
 | All shortcuts | F1 |
 
 ### Tools
@@ -71,17 +78,18 @@ Touch: one finger scrolls, pen and mouse draw. Space or the middle mouse button 
 
 ## 3. How saving works
 
-1. Ctrl+S writes to a temporary file, then replaces the original in one step.
-2. Before the first save of a file in each session, the original is copied to the Backups folder (More menu → **Backups**). The newest 60 backups are kept.
+1. Ctrl+S writes to a temporary file, then replaces the original in one step. A crash or full disk can't leave a half-written PDF.
+2. No backups or older versions are kept: the last save is the file.
 3. If the file is open in another program and locked, Ink PDF says so and offers **Save a copy**.
 4. Closing with unsaved changes asks Save / Don't save / Cancel.
 
 ## 4. Limits
 
-- Text boxes, equations, graphs and images are saved as image stamps. Other readers show them sharp (600 dpi; pictures keep their own resolution if it is lower) but cannot edit their text.
+- Text boxes are saved as real text (PDF text-box comments), so other readers show them and can select, copy and edit the text. Other readers draw them in Helvetica, so lines can look a little narrower than in Ink PDF. Text that Helvetica can't show (for example Bangla, Greek or emoji) is drawn as a sharp picture inside the text box; the text itself is still there to copy.
+- Equations, graphs and images are saved as image stamps. Other readers show them sharp (600 dpi; pictures keep their own resolution if it is lower) but cannot edit them.
 - If you change an Ink PDF annotation in another app, Ink PDF restores its own copy the next time you save in Ink PDF.
 - Password-protected PDFs keep their passwords and permissions when you save. A few rare kinds of protection (certificate locks, or old RC4 crypt filters) can't be kept: Ink PDF tells you when you open such a file.
-- There is no Read Aloud. Pages cannot be reordered yet (insert and delete work).
+- There is no Read Aloud.
 - Very large canvas drawings (over about 5 m a side) use the PDF UserUnit setting; a few old readers ignore it and show them smaller.
 
 ## 5. Build from source
@@ -98,9 +106,12 @@ npm start
 | Command | Does |
 |---|---|
 | `npm run typecheck` | TypeScript check |
-| `npm test` | End-to-end test of the real app (59 checks; it borrows the clipboard and restores your text) |
+| `npm test` | End-to-end test of the real app (126 checks; it borrows the clipboard and restores your text) |
+| `npm run test:unit` | Quick checks of safe saving (no app window) |
 | `npm run dist` | Builds `release\Ink-PDF-Setup-<version>.exe` |
 | `node tools/make-icons.mjs` | Rebuilds `build\icon.png` and `build\icon.ico` |
 | `node tools/check-dpi.mjs <file.pdf>` | Shows the resolution of saved image stamps |
 
 Test screenshots and saved sample files go to `test-output\`.
+
+The tests also run on Linux under a virtual display (`xvfb-run -a npm test`); the Microsoft Edge screenshots are skipped there. GitHub runs typecheck, build and all tests on Windows for every pull request (`.github/workflows/test.yml`).

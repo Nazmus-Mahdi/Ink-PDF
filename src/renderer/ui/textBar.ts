@@ -1,0 +1,97 @@
+// A small bar over selected text while reading: Highlight in the current colour, or pick another.
+import { HIGHLIGHT_COLORS, saveToolSettings, toolSettings } from '../canvas/settings';
+import { selectedTextRects } from '../canvas/textHighlight';
+import { clear, h, icon } from './dom';
+
+export class TextBar {
+  readonly el: HTMLDivElement;
+  private queued = false;
+  private dragging = false;
+
+  /** `container` gives the scrolling area of the document shown now (the active tab). */
+  constructor(private stage: HTMLElement, private getContainer: () => HTMLElement, private enabled: () => boolean, private onHighlight: (color: string) => void) {
+    this.el = h('div', { class: 'textbar', role: 'toolbar', 'aria-label': 'Selected text' });
+    this.el.hidden = true;
+    stage.append(this.el);
+    // Clicking the bar must not clear the text selection.
+    this.el.addEventListener('mousedown', e => e.preventDefault());
+    document.addEventListener('selectionchange', () => this.queue());
+    window.addEventListener('resize', () => this.queue());
+    window.addEventListener('pointerup', () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      this.queue();
+    });
+  }
+
+  /** Follows a document's scrolling area (call once for each tab). */
+  watch(container: HTMLElement) {
+    container.addEventListener('scroll', () => this.queue(), { passive: true });
+    // While the button is held the user is still selecting: show the bar on release.
+    container.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      this.dragging = true;
+      this.hide();
+    });
+  }
+
+  private queue() {
+    if (this.queued) return;
+    this.queued = true;
+    requestAnimationFrame(() => {
+      this.queued = false;
+      this.update();
+    });
+  }
+
+  hide() {
+    this.el.hidden = true;
+  }
+
+  /** Shows the bar over the selected text, or hides it when there is none. */
+  update() {
+    const sel = window.getSelection();
+    if (this.dragging || !this.enabled() || !sel || sel.isCollapsed) return this.hide();
+    const rects = [...selectedTextRects(sel).values()].flat();
+    const view = this.getContainer().getBoundingClientRect();
+    const seen = rects.filter(r => r.bottom > view.top && r.top < view.bottom);
+    if (!seen.length) return this.hide();
+    if (this.el.hidden) this.render();
+    this.el.hidden = false;
+    const top = Math.min(...seen.map(r => r.top)), bottom = Math.max(...seen.map(r => r.bottom));
+    const first = seen.filter(r => r.top - top < 2);
+    const cx = (Math.min(...first.map(r => r.left)) + Math.max(...first.map(r => r.right))) / 2;
+    const sr = this.stage.getBoundingClientRect();
+    const bw = this.el.offsetWidth, bh = this.el.offsetHeight;
+    let x = cx - bw / 2 - sr.left;
+    let y = top - sr.top - bh - 10;
+    if (top - bh - 10 < view.top) y = bottom - sr.top + 10;
+    x = Math.max(8, Math.min(x, sr.width - bw - 8));
+    y = Math.max(8, Math.min(y, sr.height - bh - 8));
+    this.el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+
+  private render() {
+    clear(this.el);
+    const cur = toolSettings.highlighter.color;
+    this.el.append(
+      h('button', { type: 'button', class: 'sb text hl-main', title: 'Highlight (H)', onclick: () => this.onHighlight(toolSettings.highlighter.color) },
+        icon('highlighter', 16), h('span', {}, 'Highlight'), h('span', { class: 'cdot small', style: { '--c': cur } as any })),
+      h('div', { class: 'vsep' }),
+    );
+    for (const c of HIGHLIGHT_COLORS) {
+      this.el.append(h('button', {
+        type: 'button',
+        class: 'sb hl-color' + (c.toLowerCase() === cur.toLowerCase() ? ' on' : ''),
+        title: 'Highlight in this colour',
+        'aria-label': `Highlight in ${c}`,
+        'data-color': c,
+        onclick: () => {
+          toolSettings.highlighter.color = c;
+          saveToolSettings();
+          this.onHighlight(c);
+        },
+      }, h('span', { class: 'cdot', style: { '--c': c } as any })));
+    }
+  }
+}

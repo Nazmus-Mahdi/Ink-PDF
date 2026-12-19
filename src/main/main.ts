@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { saveErrorMessage, writeAtomic } from './fileio';
 
 declare const __DEV__: boolean;
 
@@ -22,7 +23,6 @@ if (process.env.INK_PDF_USER_DATA) app.setPath('userData', process.env.INK_PDF_U
 
 const userData = () => app.getPath('userData');
 const statePath = () => path.join(userData(), 'state.json');
-const backupsDir = () => path.join(userData(), 'Backups');
 
 interface State {
   recent: { path: string; opened: number }[];
@@ -58,7 +58,9 @@ function addRecent(p: string) {
 // ---------------------------------------------------------------- windows
 
 interface WinInfo {
-  file: string | null;
+  /** Files open in this window's tabs. */
+  files: string[];
+  /** True when any tab has unsaved changes. */
   dirty: boolean;
   forceClose: boolean;
   pendingOpen: string | null;
@@ -66,6 +68,8 @@ interface WinInfo {
   pendingNew: unknown;
 }
 const wins = new Map<number, WinInfo>();
+/** The window that had focus last: files opened from Explorer go there as a new tab. */
+let lastFocused: number | null = null;
 
 function themeColors() {
   const dark = nativeTheme.shouldUseDarkColors;
@@ -109,7 +113,7 @@ function createWindow(file: string | null, newDoc: unknown = null): BrowserWindo
       spellcheck: false,
     },
   });
-  const info: WinInfo = { file: null, dirty: false, forceClose: false, pendingOpen: file, pendingNew: newDoc };
+  const info: WinInfo = { files: [], dirty: false, forceClose: false, pendingOpen: file, pendingNew: newDoc };
   wins.set(win.webContents.id, info);
   if (b.maximized && offset === 0) win.maximize();
 
@@ -128,29 +132,20 @@ function createWindow(file: string | null, newDoc: unknown = null): BrowserWindo
   });
 
   win.once('ready-to-show', () => win.show());
+  const wcId = win.webContents.id;
+  win.on('focus', () => (lastFocused = wcId));
   win.on('close', e => {
     const i = wins.get(win.webContents.id);
     rememberBounds(win);
     if (!i || i.forceClose || !i.dirty) return;
+    // The window asks about each tab with unsaved changes, then calls win:close-now.
     e.preventDefault();
-    const choice = dialog.showMessageBoxSync(win, {
-      type: 'warning',
-      title: 'Ink PDF',
-      message: `Save changes to ${path.basename(i.file ?? 'this document')}?`,
-      detail: 'Your annotations will be lost if you don’t save them.',
-      buttons: ['Save', 'Don’t save', 'Cancel'],
-      defaultId: 0,
-      cancelId: 2,
-      noLink: true,
-    });
-    if (choice === 0) win.webContents.send('app:save-and-close');
-    else if (choice === 1) {
-      i.forceClose = true;
-      win.close();
-    }
+    win.webContents.send('app:close-request');
   });
-  const wcId = win.webContents.id;
-  win.on('closed', () => wins.delete(wcId));
+  win.on('closed', () => {
+    wins.delete(wcId);
+    if (lastFocused === wcId) lastFocused = null;
+  });
 
   win.loadURL(`${SCHEME}://bundle/index.html`);
   return win;
@@ -171,26 +166,28 @@ function winOf(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
   return BrowserWindow.fromWebContents(e.sender)!;
 }
 
-/** Opens a file: in an empty window if there is one, otherwise in a new window. */
+/**
+ * Opens a file. A file that is already open is shown in its window; otherwise it opens as a new tab
+ * in the window used last, or in a new window when there is none.
+ */
 function openPath(p: string) {
   const abs = path.resolve(p);
+  const show = (w: BrowserWindow) => {
+    w.webContents.send('app:open-file', abs);
+    if (w.isMinimized()) w.restore();
+    w.focus();
+  };
   for (const w of BrowserWindow.getAllWindows()) {
     const i = wins.get(w.webContents.id);
-    if (i?.file && i.file.toLowerCase() === abs.toLowerCase()) {
-      if (w.isMinimized()) w.restore();
-      w.focus();
-      return;
-    }
+    if (i?.files.some(f => f.toLowerCase() === abs.toLowerCase())) return show(w); // switches to its tab
   }
-  const empty = BrowserWindow.getAllWindows().find(w => {
+  const ready = BrowserWindow.getAllWindows().filter(w => {
     const i = wins.get(w.webContents.id);
-    return i && !i.file && !i.pendingOpen;
+    return i && !i.pendingOpen && !w.webContents.isLoading();
   });
-  if (empty) {
-    empty.webContents.send('app:open-file', abs);
-    if (empty.isMinimized()) empty.restore();
-    empty.focus();
-  } else createWindow(abs);
+  const target = ready.find(w => w.webContents.id === lastFocused) ?? ready[0];
+  if (target) show(target);
+  else createWindow(abs);
 }
 
 function pdfArg(argv: string[]): string | null {
@@ -199,35 +196,6 @@ function pdfArg(argv: string[]): string | null {
 }
 
 // ---------------------------------------------------------------- file helpers
-
-async function writeAtomic(target: string, bytes: Uint8Array) {
-  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.tmp`);
-  await fsp.writeFile(tmp, bytes);
-  try {
-    await fsp.rename(tmp, target);
-  } catch (err) {
-    // Rename can fail if another program holds the file; fall back to overwriting in place.
-    await fsp.rm(tmp, { force: true });
-    await fsp.writeFile(target, bytes);
-    void err;
-  }
-}
-
-/** Copies the file to the backups folder once per window session, before the first save. */
-const backedUp = new Set<string>();
-async function backupOnce(file: string) {
-  const key = file.toLowerCase();
-  if (backedUp.has(key) || !fs.existsSync(file)) return;
-  await fsp.mkdir(backupsDir(), { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
-  const dest = path.join(backupsDir(), `${path.parse(file).name} (before ${stamp}).pdf`);
-  await fsp.copyFile(file, dest);
-  backedUp.add(key);
-  // Keep the 60 newest backups.
-  const files = (await fsp.readdir(backupsDir())).map(f => path.join(backupsDir(), f));
-  const stats = await Promise.all(files.map(async f => ({ f, t: (await fsp.stat(f)).mtimeMs })));
-  for (const { f } of stats.sort((a, b) => b.t - a.t).slice(60)) await fsp.rm(f, { force: true });
-}
 
 // ---------------------------------------------------------------- IPC
 
@@ -250,29 +218,27 @@ function wireIpc() {
       properties: ['openFile', 'multiSelections'],
     });
     if (r.canceled || !r.filePaths.length) return null;
-    // The first file opens in this window, the rest in new windows.
-    for (const extra of r.filePaths.slice(1)) createWindow(extra);
-    return r.filePaths[0];
+    // Every picked file opens in its own tab.
+    return r.filePaths;
   });
 
-  ipcMain.handle('file:read', async (e, p: string) => {
+  ipcMain.handle('file:read', async (_e, p: string) => {
     const bytes = await fsp.readFile(p);
     const st = await fsp.stat(p);
-    const i = infoOf(e);
-    if (i) i.file = p;
-    addRecent(p);
+    // Recent learns the file only once it has opened ('file:opened'); the window's tab list comes from 'win:set-files'.
     return { path: p, name: path.basename(p), dir: path.dirname(p), size: st.size, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
   });
 
   ipcMain.handle('file:open-in-new-window', (_e, p: string) => openPath(p));
 
+  ipcMain.on('file:opened', (_e, p: string) => addRecent(p));
+
   ipcMain.handle('file:save', async (_e, p: string, bytes: Uint8Array) => {
     try {
-      await backupOnce(p);
       await writeAtomic(p, bytes);
       return { ok: true };
     } catch (err: any) {
-      return { ok: false, error: err?.code === 'EBUSY' || err?.code === 'EPERM' ? 'The file is open in another program or is read-only.' : String(err?.message ?? err) };
+      return { ok: false, error: saveErrorMessage(err) };
     }
   });
 
@@ -289,12 +255,10 @@ function wireIpc() {
   ipcMain.handle('file:write', async (e, p: string, bytes: Uint8Array) => {
     try {
       await writeAtomic(p, bytes);
-      const i = infoOf(e);
-      if (i) i.file = p;
       addRecent(p);
       return { ok: true };
     } catch (err: any) {
-      return { ok: false, error: String(err?.message ?? err) };
+      return { ok: false, error: saveErrorMessage(err) };
     }
   });
 
@@ -309,6 +273,49 @@ function wireIpc() {
     const ext = path.extname(p).slice(1).toLowerCase();
     const type = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
     return { type, bytes: new Uint8Array(await fsp.readFile(p)) };
+  });
+
+  ipcMain.handle('file:pick-pdfs', async e => {
+    const r = await dialog.showOpenDialog(winOf(e), {
+      title: 'Add pages from PDF',
+      filters: [{ name: 'PDF documents', extensions: ['pdf'] }],
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (r.canceled) return [];
+    const out = [];
+    for (const p of r.filePaths) {
+      const b = await fsp.readFile(p);
+      out.push({ path: p, name: path.basename(p), bytes: new Uint8Array(b.buffer, b.byteOffset, b.byteLength) });
+    }
+    return out;
+  });
+
+  ipcMain.handle('file:pick-folder', async (e, title: string) => {
+    const r = await dialog.showOpenDialog(winOf(e), { title, properties: ['openDirectory', 'createDirectory'] });
+    return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+  });
+
+  // A new file from Extract pages. It does not become this window's file or join Recent.
+  ipcMain.handle('file:write-copy', async (_e, p: string, bytes: Uint8Array, unique: boolean) => {
+    try {
+      if (!unique) {
+        await fsp.writeFile(p, bytes);
+        return { ok: true, path: p };
+      }
+      const ext = path.extname(p), stem = p.slice(0, p.length - ext.length);
+      for (let n = 1; n < 1000; n++) {
+        const target = n === 1 ? p : `${stem} (${n})${ext}`;
+        try {
+          await fsp.writeFile(target, bytes, { flag: 'wx' });
+          return { ok: true, path: target };
+        } catch (err: any) {
+          if (err?.code !== 'EEXIST') throw err;
+        }
+      }
+      return { ok: false, error: 'Too many files with this name.' };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
   });
 
   ipcMain.handle('recent:list', async () => {
@@ -329,6 +336,21 @@ function wireIpc() {
     saveState();
   });
 
+  ipcMain.handle('file:export-text', async (e, suggested: string, text: string) => {
+    const r = await dialog.showSaveDialog(winOf(e), {
+      title: 'Export notes',
+      defaultPath: path.isAbsolute(suggested) ? suggested : path.join(app.getPath('documents'), suggested),
+      filters: [{ name: 'Markdown', extensions: ['md'] }, { name: 'Text', extensions: ['txt'] }],
+    });
+    if (r.canceled || !r.filePath) return { ok: false };
+    try {
+      await fsp.writeFile(r.filePath, text, 'utf8');
+      return { ok: true, path: r.filePath };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
+  });
+
   ipcMain.on('win:set-dirty', (e, dirty: boolean) => {
     const i = infoOf(e);
     if (i) i.dirty = dirty;
@@ -336,6 +358,11 @@ function wireIpc() {
   });
 
   ipcMain.on('win:set-title', (e, title: string) => winOf(e)?.setTitle(title));
+
+  ipcMain.on('win:set-files', (e, files: string[]) => {
+    const i = infoOf(e);
+    if (i && Array.isArray(files)) i.files = files.filter(f => typeof f === 'string');
+  });
 
   ipcMain.on('win:close-now', e => {
     const i = infoOf(e);
@@ -382,10 +409,6 @@ ipcMain.handle('theme:set', (e, t: 'system' | 'light' | 'dark') => {
   });
 
   ipcMain.handle('shell:show-in-folder', (_e, p: string) => shell.showItemInFolder(p));
-  ipcMain.handle('shell:open-backups', async () => {
-    await fsp.mkdir(backupsDir(), { recursive: true });
-    await shell.openPath(backupsDir());
-  });
 
   ipcMain.handle('print:pdf', async (e, bytes: Uint8Array, title: string) => {
     const owner = winOf(e);
@@ -394,24 +417,34 @@ ipcMain.handle('theme:set', (e, t: 'system' | 'light' | 'dark') => {
       parent: owner,
       webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
     });
-    printJobs.set(pw.webContents.id, bytes);
-    await pw.loadURL(`${SCHEME}://bundle/print.html`);
+    const pwId = pw.webContents.id;
+    printJobs.set(pwId, bytes);
     return new Promise<{ ok: boolean; error?: string }>(resolve => {
+      let done = false;
+      const finish = (r: { ok: boolean; error?: string }) => {
+        if (done) return;
+        done = true;
+        ipcMain.removeListener('print:ready', onReady);
+        printJobs.delete(pwId);
+        if (!pw.isDestroyed()) pw.destroy();
+        resolve(r);
+      };
+      // If the print page cannot load or crashes, say so instead of waiting for ever.
+      pw.webContents.once('render-process-gone', (_ev, d) => finish({ ok: false, error: `The print page stopped (${d.reason}).` }));
+      pw.webContents.once('did-fail-load', (_ev, _code, desc) => finish({ ok: false, error: desc || 'The print page did not load.' }));
       const onReady = (ev: Electron.IpcMainEvent, err?: string) => {
-        if (ev.sender.id !== pw.webContents.id) return;
+        if (ev.sender.id !== pwId || done) return;
         ipcMain.removeListener('print:ready', onReady);
         if (err) {
-          pw.destroy();
-          resolve({ ok: false, error: err });
+          finish({ ok: false, error: err });
           return;
         }
         pw.webContents.print({ silent: false, printBackground: true, header: title }, (ok, reason) => {
-          printJobs.delete(pw.webContents.id);
-          pw.destroy();
-          resolve(ok || reason === 'Print job canceled' || reason === 'cancelled' ? { ok: true } : { ok: false, error: reason });
+          finish(ok || reason === 'Print job canceled' || reason === 'cancelled' ? { ok: true } : { ok: false, error: reason });
         });
       };
       ipcMain.on('print:ready', onReady);
+      pw.loadURL(`${SCHEME}://bundle/print.html`).catch(err => finish({ ok: false, error: String(err?.message ?? err) }));
     });
   });
   ipcMain.handle('print:job', e => printJobs.get(e.sender.id) ?? null);

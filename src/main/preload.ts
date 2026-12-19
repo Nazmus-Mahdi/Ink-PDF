@@ -3,17 +3,28 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 const api = {
   initial: () => ipcRenderer.invoke('app:initial'),
-  openDialog: () => ipcRenderer.invoke('file:open-dialog') as Promise<string | null>,
+  /** Every picked file, or null when cancelled. */
+  openDialog: () => ipcRenderer.invoke('file:open-dialog') as Promise<string[] | null>,
   readFile: (p: string) => ipcRenderer.invoke('file:read', p),
   openInNewWindow: (p: string) => ipcRenderer.invoke('file:open-in-new-window', p),
+  /** Tells the main process the file opened, so it joins Recent and this window owns it. */
+  opened: (p: string) => ipcRenderer.send('file:opened', p),
   save: (p: string, bytes: Uint8Array) => ipcRenderer.invoke('file:save', p, bytes),
   saveAsDialog: (suggested: string, title?: string) => ipcRenderer.invoke('file:save-as-dialog', suggested, title) as Promise<string | null>,
   write: (p: string, bytes: Uint8Array) => ipcRenderer.invoke('file:write', p, bytes),
   pickImage: () => ipcRenderer.invoke('file:pick-image'),
+  /** Asks for one or more PDFs to add (merge); returns their names and bytes. */
+  pickPdfs: (): Promise<{ path: string; name: string; bytes: Uint8Array }[]> => ipcRenderer.invoke('file:pick-pdfs'),
+  /** Asks for a folder (split into one file per page). */
+  pickFolder: (title: string): Promise<string | null> => ipcRenderer.invoke('file:pick-folder', title),
+  /** Writes a new file without opening it. With `unique`, an existing file is never replaced: " (2)" is added. */
+  writeCopy: (p: string, bytes: Uint8Array, unique = false): Promise<{ ok: boolean; path?: string; error?: string }> => ipcRenderer.invoke('file:write-copy', p, bytes, unique),
   recent: () => ipcRenderer.invoke('recent:list'),
   removeRecent: (p: string) => ipcRenderer.invoke('recent:remove', p),
   setDirty: (d: boolean) => ipcRenderer.send('win:set-dirty', d),
   setTitle: (t: string) => ipcRenderer.send('win:set-title', t),
+  /** The files open in this window's tabs. */
+  setFiles: (files: string[]) => ipcRenderer.send('win:set-files', files),
   toggleFullScreen: (): Promise<boolean> => ipcRenderer.invoke('win:toggle-fullscreen'),
   clipboardImage: (): Promise<{ bytes: Uint8Array; type: string } | null> => ipcRenderer.invoke('clipboard:image'),
   clipboardHasImage: (): Promise<boolean> => ipcRenderer.invoke('clipboard:has-image'),
@@ -23,12 +34,13 @@ const api = {
   newWindow: (newDoc?: unknown) => ipcRenderer.send('win:new', newDoc),
   setTheme: (t: string) => ipcRenderer.invoke('theme:set', t),
   showInFolder: (p: string) => ipcRenderer.invoke('shell:show-in-folder', p),
-  openBackups: () => ipcRenderer.invoke('shell:open-backups'),
+  /** Asks where to save, then writes the text there (the notes export). */
+  exportText: (suggested: string, text: string): Promise<{ ok: boolean; path?: string; error?: string }> => ipcRenderer.invoke('file:export-text', suggested, text),
   print: (bytes: Uint8Array, title: string) => ipcRenderer.invoke('print:pdf', bytes, title),
   printJob: () => ipcRenderer.invoke('print:job'),
   printReady: (err?: string) => ipcRenderer.send('print:ready', err),
   pathForFile: (f: File) => webUtils.getPathForFile(f),
-  on: (channel: 'app:open-file' | 'app:save-and-close' | 'app:theme', fn: (...args: any[]) => void) => {
+  on: (channel: 'app:open-file' | 'app:close-request' | 'app:theme', fn: (...args: any[]) => void) => {
     const h = (_e: unknown, ...args: any[]) => fn(...args);
     ipcRenderer.on(channel, h);
     return () => ipcRenderer.removeListener(channel, h);
