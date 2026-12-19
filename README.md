@@ -32,6 +32,7 @@ PDFs you open in Edge from the web are not affected.
 | New PDF | **New PDF** on the start screen, More → New PDF, or Ctrl+Shift+N. Pick **Pages** (A4, Letter, A5, Legal; portrait or landscape; blank, lined, grid or dotted; up to 500 pages) or **Infinite canvas** (blank, dotted or grid) |
 | Add or remove pages | More → Insert page… / Delete this page, or right-click a page in the sidebar. The new page matches the current page's size unless you pick another. A toast offers Undo |
 | Reorder pages | Open the sidebar and drag a page thumbnail to its new place (a blue line shows where it lands), or right-click it → Move page up / down. Annotations move with their page. A toast offers Undo |
+| Turn one page | Right-click a page in the sidebar → Turn page right / Turn page left, for a scan with a sideways page. Only that page turns, in the file itself, and its annotations turn with it. (The rotate button turns the view of every page and is not saved.) A toast offers Undo |
 | Find text | Ctrl+F, then Enter / Shift+Enter or F3 |
 | Highlight text | Select text with the mouse. A small bar appears: click **Highlight**, or one of its colours. Or press **H** while the text is selected. It is saved as a normal PDF highlight, so Edge, Acrobat and other readers show it |
 | Zoom | Ctrl+wheel, Ctrl+= / Ctrl+-, Ctrl+0 to reset, or the zoom menu |
