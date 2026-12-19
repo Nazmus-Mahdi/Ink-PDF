@@ -31,7 +31,9 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 - Scene units are PDF points in `page.getViewport({scale:1})` space. Layer transform = `viewport.transform × invert(base)`; this covers zoom, /Rotate and crop box.
 - Saved annotations carry `/InkPDF true`; editable source JSON is in catalog `/InkPDFData`. On open, `readInk` strips both and restores objects as editable. Saving again must not duplicate (tested).
 - Saves use `useObjectStreams:false` so `/InkPDFData` stays byte-searchable.
-- Text/equation/graph/image become `/Stamp` with a 600 dpi PNG appearance (`RASTER` in `pdfio.ts`); bitmaps are not upsampled; 36 MP cap.
+- Text boxes become `/FreeText` (`buildFreeText`): `Contents`/`DA`/`RC` for readers that redraw it, and an appearance in Helvetica that copies fabric's own line breaks and baselines (`_getTopOffset`, `getHeightOfLineImpl`, `_fontSizeFraction`); a line wider than in the app is narrowed with `Tz`. If any character is outside Helvetica's set (pdf-lib would silently turn it into '?'), the appearance is the 600 dpi picture instead.
+- Equation/graph/image become `/Stamp` with a 600 dpi PNG appearance (`RASTER` in `pdfio.ts`); bitmaps are not upsampled; 36 MP cap.
+- `/InkPDFData` is written as UTF-8 bytes (`flateStream` of a string keeps only the low byte of each character). `decodeData` reads older Latin-1-style data too.
 - pdf.js removes unknown children of a page div on reset; a MutationObserver re-attaches layers. Don't remove it.
 - Dark pages (`pages-dark` / `pages-auto` on `#app`, `ink.pageColor` in localStorage) is a CSS filter on `.canvasWrapper`, `.ink-layer`, `.annotationLayer` inside `.pdfViewer` and on thumbnails. Screen only: never change colours in the saved data for it.
 - Reading mode: `.ink-layer` has `pointer-events:none` so text selection and links work.
@@ -45,7 +47,7 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 
 ## Known gaps / improvement ideas
 
-- Text, equations and graphs are images in other readers (could emit `/FreeText` for plain text).
+- Equations and graphs are images in other readers.
 - Encrypted PDFs are saved unencrypted.
 - No Read Aloud, no page reorder (insert/delete exist), no form-field editing beyond filling.
 - Installer is unsigned.
