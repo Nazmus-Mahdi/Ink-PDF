@@ -238,6 +238,22 @@ li.open > .tree-item .twisty { transform: rotate(90deg); }
 .annotating .textLayer, .annotating .annotationLayer { pointer-events: none !important; }
 .annotating .textLayer span { cursor: inherit; }
 
+/* Dark pages (More → Page colour): the rendered page, its annotations and the thumbnails are
+   shown inverted with the hue turned back, so white paper is dark grey, black text is light
+   and colours keep their hue. Screen only: saved files and printing are unchanged. */
+.pages-dark .pdfViewer .page { --page-bg-color: #1e1e1e; }
+.pages-dark .pdfViewer .canvasWrapper,
+.pages-dark .pdfViewer .ink-layer,
+.pages-dark .pdfViewer .annotationLayer,
+.pages-dark .thumb-frame { filter: invert(0.88) hue-rotate(180deg); }
+@media (prefers-color-scheme: dark) {
+  .pages-auto .pdfViewer .page { --page-bg-color: #1e1e1e; }
+  .pages-auto .pdfViewer .canvasWrapper,
+  .pages-auto .pdfViewer .ink-layer,
+  .pages-auto .pdfViewer .annotationLayer,
+  .pages-auto .thumb-frame { filter: invert(0.88) hue-rotate(180deg); }
+}
+
 /* ================================================================ floating surfaces */
 
 .acrylic, .rail, .flyout, .selbar, .findbar, .menu {

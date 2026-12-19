@@ -35,6 +35,7 @@ PDFs you open in Edge from the web are not affected.
 | Fit page / fit width | The ↕ / ↔ button (it shows what it will do next) |
 | Rotate the page | The rotate button, or the More menu |
 | Full screen | F11, or More → Full screen |
+| Dark pages | More → Page colour → **Dark pages** shows white paper as dark grey and black text as light, on screen only. Colours keep their hue. **Dark with a dark theme** does this only while the app theme is dark. Saved files and printing are not changed |
 | Go to page | Ctrl+G, or type in the page box |
 | Pages and contents | The sidebar button at the top left |
 | Start annotating | A or the **Annotate** button (shows the tool rail), or hover the right edge |
