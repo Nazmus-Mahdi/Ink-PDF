@@ -10,7 +10,7 @@ A clean PDF reader for Windows with annotation tools that stay out of the way un
 
 ## 1. Install
 
-1. Download `Ink-PDF-Setup-1.0.2.exe` from the repository's **Releases** page, or build it (section 5).
+1. Download `Ink-PDF-Setup-1.0.3.exe` from the repository's **Releases** page, or build it (section 5).
 2. Run it.
 3. Windows SmartScreen may warn, because the installer is not signed. Click **More info**, then **Run anyway**.
 4. Choose the install folder (the default is your user folder, so no admin rights are needed).
@@ -106,7 +106,7 @@ npm start
 | Command | Does |
 |---|---|
 | `npm run typecheck` | TypeScript check |
-| `npm test` | End-to-end test of the real app (59 checks; it borrows the clipboard and restores your text) |
+| `npm test` | End-to-end test of the real app (126 checks; it borrows the clipboard and restores your text) |
 | `npm run test:unit` | Quick checks of safe saving (no app window) |
 | `npm run dist` | Builds `release\Ink-PDF-Setup-<version>.exe` |
 | `node tools/make-icons.mjs` | Rebuilds `build\icon.png` and `build\icon.ico` |

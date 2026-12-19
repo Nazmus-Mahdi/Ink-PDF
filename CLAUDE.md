@@ -9,7 +9,7 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 | `npm install` then `node node_modules/electron/install.js` | Setup (npm may block Electron's postinstall) |
 | `npm run typecheck` | Must be clean before finishing |
 | `npm run build` | esbuild bundle to `dist/` |
-| `npm test` | Real-app end-to-end test (`tools/e2e.mjs`, 59 checks). Run after every change |
+| `npm test` | Real-app end-to-end test (`tools/e2e.mjs`, 126 checks). Run after every change |
 | `npm run test:unit` | Fast checks of `src/main/fileio.ts` (atomic save) |
 | `npm run dist` | NSIS installer to `release/` |
 | `node tools/check-dpi.mjs <file.pdf>` | Prints resolution of saved image stamps |
