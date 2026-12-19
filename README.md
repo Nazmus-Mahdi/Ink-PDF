@@ -56,7 +56,7 @@ PDFs you open in Edge from the web are not affected.
 | Tool | Key | Notes |
 |---|---|---|
 | Select | V | Lasso mode and snapping in its options |
-| Pen | P | Pressure from pen input; colour and thickness |
+| Pen | P | Pressure from pen input; colour and thickness. **Favourites**: keys 1 to 9 pick a saved pen (colour and thickness); in the pen options, **+** saves the current pen and right-click removes one |
 | Highlighter | H | Multiply blend, so text stays readable |
 | Eraser | E | Partial (cuts strokes) or whole-object |
 | Shapes | S | Rectangle, ellipse, triangle, line, arrow; optional fill. **Snap to corners** (on by default): ends jump to nearby corners and line ends; a blue ring shows the target |
