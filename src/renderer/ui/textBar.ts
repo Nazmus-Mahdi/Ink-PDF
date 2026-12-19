@@ -1,6 +1,7 @@
 // A small bar over selected text while reading: Highlight in the current colour, or pick another.
 import { HIGHLIGHT_COLORS, saveToolSettings, toolSettings } from '../canvas/settings';
-import { COVER_COLOR, selectedTextRects } from '../canvas/textHighlight';
+import { COVER_COLOR } from '../canvas/textHighlight';
+import { selectedTextRects } from '../canvas/textHighlight';
 import { clear, h, icon } from './dom';
 
 export class TextBar {
