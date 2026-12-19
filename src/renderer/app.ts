@@ -14,6 +14,7 @@ import { dropUnreachable, readInk, writeInk, type CanvasMeta } from './pdf/pdfio
 import { CELL, displayedSize, drawTemplate, insertPage, makePagesPdf, setUserUnit, sizeFromChoice, type NewDocSpec } from './pdf/templates';
 import { insertPageDialog, newDocDialog } from './ui/pageDialogs';
 import { pdfjsLib } from './pdf/pdfjs';
+import { describePages, extractPages, insertPdf, parsePageRange, unmarkInk } from './pdf/combine';
 import { DocViewer } from './pdf/viewer';
 import { movePage as movePageInDoc } from './pdf/templates';
 import { clear, h, icon } from './ui/dom';
@@ -502,7 +503,7 @@ export class App {
    * Edits the page list of the base document, moves annotations with their pages and reloads.
    * The change is part of the next save; a toast offers to undo it.
    */
-  private async changePages(edit: (doc: PDFDocument) => void, remap: (i: number) => number | null, goTo: number, label: string) {
+  private async changePages(edit: (doc: PDFDocument) => void, remap: (i: number) => number | null, goTo: number, label: string, extra: Record<number, string[]> = {}) {
     const d = this.doc!;
     this.busy = true;
     try {
@@ -522,6 +523,8 @@ export class App {
         const j = remap(i);
         if (j !== null) pages[j] = list;
       }
+      // Annotations that arrive with new pages (pages added from another PDF).
+      Object.assign(pages, extra);
       await this.reloadPdf(next, pages, goTo);
       this.setDirty(true);
       toast(label, 6000, {
@@ -530,6 +533,131 @@ export class App {
       });
     } catch (err) {
       await showDialog({ title: 'Couldn’t change the pages', body: h('p', { class: 'msg' }, friendlyError(err)), actions: [{ id: 'ok', label: 'OK', primary: true }] });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // ================================================================== merge and split
+
+  /** Adds all pages of one or more other PDFs (merge). Their Ink PDF annotations stay editable. */
+  async addPagesFromPdf() {
+    if (!this.doc || this.canvas || this.busy) return;
+    const files = await api.pickPdfs();
+    if (!files.length) return;
+    const fail = (msg: string) => showDialog({ title: 'Couldn’t add the pages', body: h('p', { class: 'msg' }, msg), actions: [{ id: 'ok', label: 'OK', primary: true }] });
+    const srcs: { doc: PDFDocument; pages: Record<number, string[]>; count: number; name: string }[] = [];
+    for (const f of files) {
+      if (!isPdf(f.bytes)) return void (await fail(`${f.name} is not a PDF.`));
+      try {
+        const ink = await readInk(f.bytes);
+        // An infinite canvas file keeps its drawing as ordinary annotations: its editable data is for a canvas, not a page.
+        const doc = await PDFDocument.load(ink.canvas ? f.bytes : ink.base, { updateMetadata: false, ignoreEncryption: true } as any);
+        if (doc.isEncrypted) return void (await fail(`${f.name} is protected by a password. Open it in Ink PDF and save a copy (copies are saved without the password), then add the copy.`));
+        if (ink.canvas) unmarkInk(doc);
+        srcs.push({ doc, pages: ink.canvas ? {} : ink.pages, count: doc.getPageCount(), name: f.name });
+      } catch (err) {
+        return void (await fail(`${f.name}: ${friendlyError(err)}`));
+      }
+    }
+    const added = srcs.reduce((s, x) => s + x.count, 0);
+    if (!added) return;
+    const cur = this.view.page, total = this.view.pageCount;
+    const where = h('select', { class: 'field small', 'aria-label': 'Position' },
+      h('option', { value: 'after', selected: true }, `After page ${cur}`),
+      h('option', { value: 'start' }, 'At the start'),
+      h('option', { value: 'end', disabled: cur === total }, 'At the end'));
+    const what = srcs.length === 1 ? srcs[0].name : `${srcs.length} files`;
+    const body = h('div', { class: 'stack' },
+      h('p', { class: 'msg' }, `${added === 1 ? '1 page' : `${added} pages`} from ${what}. The files themselves are not changed.`),
+      h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Add'), where));
+    const r = await showDialog({ title: 'Add pages from PDF', body, actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Add pages', primary: true }] });
+    if (r !== 'ok') return;
+    const at = where.value === 'start' ? 0 : where.value === 'end' ? total : cur;
+    const extra: Record<number, string[]> = {};
+    let off = at;
+    for (const s of srcs) {
+      for (const [k, list] of Object.entries(s.pages)) if (Number(k) < s.count) extra[off + Number(k)] = list;
+      off += s.count;
+    }
+    await this.changePages(doc => {
+      let n = at;
+      for (const s of srcs) n += insertPdf(doc, s.doc, n);
+    }, i => (i >= at ? i + added : i), at, `${added === 1 ? '1 page' : `${added} pages`} added from ${what}`, extra);
+  }
+
+  /** Copies chosen pages, with their annotations, into new PDF files (split). The open file is not changed. */
+  async extractPagesFlow(preset?: string) {
+    if (!this.doc || this.canvas || this.busy) return;
+    const total = this.view.pageCount;
+    const range = h('input', { type: 'text', class: 'field', value: preset ?? String(this.view.page), 'aria-label': 'Pages', placeholder: 'For example 1-3, 5' });
+    const mode = h('select', { class: 'field small', 'aria-label': 'Output' },
+      h('option', { value: 'one', selected: true }, 'One PDF with these pages'),
+      h('option', { value: 'each' }, 'One PDF for each page'));
+    const err = h('p', { class: 'error' });
+    let idx: number[] | null = null;
+    const body = h('div', { class: 'stack' },
+      h('p', { class: 'msg' }, `Pages of ${total}: type numbers and ranges, like 1-3, 5. The open file is not changed.`),
+      range, h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Save as'), mode), err);
+    range.addEventListener('input', () => (err.textContent = ''));
+    range.addEventListener('keydown', e => {
+      if (e.key === 'Enter') (range.closest('dialog')!.querySelector('.primary') as HTMLButtonElement).click();
+    });
+    const r = await showDialog({
+      title: 'Extract pages', body,
+      actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Extract…', primary: true }],
+      onAction: id => {
+        if (id !== 'ok') return true;
+        idx = parsePageRange(range.value, total);
+        err.textContent = idx ? '' : `Use page numbers from 1 to ${total}, like 1-3, 5.`;
+        return !!idx;
+      },
+    });
+    if (r !== 'ok' || !idx) return;
+    const pick: number[] = idx;
+    const d = this.doc;
+    this.busy = true;
+    try {
+      this.ann.finishEditing();
+      const pdfDoc = this.view.doc!;
+      const base = (pdfDoc.annotationStorage as any).size > 0 ? await pdfDoc.saveDocument() : d.base;
+      const snap = this.ann.snapshot();
+      const build = async (list: number[]) => {
+        const bytes = await extractPages(base, list, d.password);
+        const pages = new Map<number, string[]>(), transforms = new Map<number, number[]>();
+        for (const [k, i] of list.entries()) {
+          const objs = snap.get(i);
+          if (!objs?.length) continue;
+          pages.set(k, objs);
+          transforms.set(k, await this.ann.baseTransform(i));
+        }
+        return pages.size ? writeInk({ base: bytes, pages, transforms }) : bytes;
+      };
+      const stem = d.name.replace(/\.pdf$/i, '');
+      const dir = d.path ? d.path.slice(0, d.path.length - d.name.length) : '';
+      const same = (a: string, b: string) => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
+      if (mode.value === 'one') {
+        const target = await api.saveAsDialog(`${dir}${stem} (pages ${describePages(pick)}).pdf`, 'Save extracted pages');
+        if (!target) return;
+        if (d.path && same(target, d.path)) {
+          await showDialog({ title: 'Pick another name', body: h('p', { class: 'msg' }, 'That is the file you have open. Extracted pages always go to a new file.'), actions: [{ id: 'ok', label: 'OK', primary: true }] });
+          return;
+        }
+        const w = await api.writeCopy(target, await build(pick));
+        if (!w.ok) throw new Error(w.error);
+        toast(`${pick.length === 1 ? '1 page' : `${pick.length} pages`} saved to ${target.split(/[\\/]/).pop()}`);
+      } else {
+        const folder = await api.pickFolder('Choose a folder for the pages');
+        if (!folder) return;
+        const sep = folder.includes('\\') ? '\\' : '/';
+        for (const i of pick) {
+          const w = await api.writeCopy(`${folder}${sep}${stem} (page ${i + 1}).pdf`, await build([i]), true);
+          if (!w.ok) throw new Error(w.error);
+        }
+        toast(`${pick.length === 1 ? '1 file' : `${pick.length} files`} saved to ${folder.split(/[\\/]/).pop()}`);
+      }
+    } catch (e) {
+      await showDialog({ title: 'Couldn’t extract the pages', body: h('p', { class: 'msg' }, friendlyError(e)), actions: [{ id: 'ok', label: 'OK', primary: true }] });
     } finally {
       this.busy = false;
     }
@@ -851,6 +979,8 @@ export class App {
       ] : [
         { label: 'Insert page…', icon: 'pageAdd', disabled: !has, action: () => void this.insertPageFlow() },
         { label: 'Delete this page', icon: 'pageRemove', disabled: !has || this.view.pageCount <= 1, action: () => void this.deletePage(this.view.page) },
+        { label: 'Add pages from PDF…', icon: 'newPdf', disabled: !has, action: () => void this.addPagesFromPdf() },
+        { label: 'Extract pages…', icon: 'file', disabled: !has, action: () => void this.extractPagesFlow() },
         { label: 'Rotate clockwise', icon: 'rotateRight', disabled: !has, action: () => this.view.rotate(90) },
         { label: 'Rotate counterclockwise', icon: 'rotateLeft', disabled: !has, action: () => this.view.rotate(-90) },
       ]),

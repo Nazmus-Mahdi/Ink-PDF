@@ -307,6 +307,49 @@ function wireIpc() {
     return { type, bytes: new Uint8Array(await fsp.readFile(p)) };
   });
 
+  ipcMain.handle('file:pick-pdfs', async e => {
+    const r = await dialog.showOpenDialog(winOf(e), {
+      title: 'Add pages from PDF',
+      filters: [{ name: 'PDF documents', extensions: ['pdf'] }],
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (r.canceled) return [];
+    const out = [];
+    for (const p of r.filePaths) {
+      const b = await fsp.readFile(p);
+      out.push({ path: p, name: path.basename(p), bytes: new Uint8Array(b.buffer, b.byteOffset, b.byteLength) });
+    }
+    return out;
+  });
+
+  ipcMain.handle('file:pick-folder', async (e, title: string) => {
+    const r = await dialog.showOpenDialog(winOf(e), { title, properties: ['openDirectory', 'createDirectory'] });
+    return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+  });
+
+  // A new file from Extract pages. It does not become this window's file or join Recent.
+  ipcMain.handle('file:write-copy', async (_e, p: string, bytes: Uint8Array, unique: boolean) => {
+    try {
+      if (!unique) {
+        await fsp.writeFile(p, bytes);
+        return { ok: true, path: p };
+      }
+      const ext = path.extname(p), stem = p.slice(0, p.length - ext.length);
+      for (let n = 1; n < 1000; n++) {
+        const target = n === 1 ? p : `${stem} (${n})${ext}`;
+        try {
+          await fsp.writeFile(target, bytes, { flag: 'wx' });
+          return { ok: true, path: target };
+        } catch (err: any) {
+          if (err?.code !== 'EEXIST') throw err;
+        }
+      }
+      return { ok: false, error: 'Too many files with this name.' };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
+  });
+
   ipcMain.handle('recent:list', async () => {
     const out = [];
     for (const r of state.recent) {
