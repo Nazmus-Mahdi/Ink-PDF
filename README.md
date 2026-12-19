@@ -33,6 +33,7 @@ PDFs you open in Edge from the web are not affected.
 | Add or remove pages | More → Insert page… / Delete this page, or right-click a page in the sidebar. The new page matches the current page's size unless you pick another. A toast offers Undo |
 | Reorder pages | Open the sidebar and drag a page thumbnail to its new place (a blue line shows where it lands), or right-click it → Move page up / down. Annotations move with their page. A toast offers Undo |
 | Find text | Ctrl+F, then Enter / Shift+Enter or F3 |
+| Cover words to test yourself | Select text, then click **Cover** (the first button in the bar over the selection). A solid strip hides the words, like tape over flash-card answers. While reading, click a cover to peek through it, and click again to cover the words again. Peeking is screen only: the file always saves the words covered. To remove a cover, select it in annotate mode and press Delete |
 | Highlight text | Select text with the mouse. A small bar appears: click **Highlight**, or one of its colours. Or press **H** while the text is selected. It is saved as a normal PDF highlight, so Edge, Acrobat and other readers show it |
 | Zoom | Ctrl+wheel, Ctrl+= / Ctrl+-, Ctrl+0 to reset, or the zoom menu |
 | Fit page / fit width | The ↕ / ↔ button (it shows what it will do next) |
