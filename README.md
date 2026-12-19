@@ -80,7 +80,7 @@ Touch: one finger scrolls, pen and mouse draw. Space or the middle mouse button 
 
 - Text boxes, equations, graphs and images are saved as image stamps. Other readers show them sharp (600 dpi; pictures keep their own resolution if it is lower) but cannot edit their text.
 - If you change an Ink PDF annotation in another app, Ink PDF restores its own copy the next time you save in Ink PDF.
-- Password-protected PDFs open, but are saved without the password.
+- Password-protected PDFs keep their passwords and permissions when you save. A few rare kinds of protection (certificate locks, or old RC4 crypt filters) can't be kept: Ink PDF tells you when you open such a file.
 - There is no Read Aloud. Pages cannot be reordered yet (insert and delete work).
 - Very large canvas drawings (over about 5 m a side) use the PDF UserUnit setting; a few old readers ignore it and show them smaller.
 

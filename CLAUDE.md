@@ -33,6 +33,7 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 - Reading mode: `.ink-layer` has `pointer-events:none` so text selection and links work.
 - Open order: `ann.reset()` must run before `view.open()`. `open()` resolves after 'pagesinit' (it sets the start zoom there; pdf.js ignores earlier scale changes), and 'pagesinit' starts the page observer that `reset()` would otherwise disconnect.
 - Clipboard: Electron 45 has only the async `clipboard.read/write/has` API (no readImage). Copying annotations clears the system clipboard so an older picture doesn't win on Ctrl+V.
+- Password-protected files: `pdf/security.ts` reads the lock (/Encrypt + file key) on open and `writeInk(..., lock)` re-applies the same dictionary and key on save, so passwords and permissions stay. pdf-lib only encrypts streams, so `applyLock` encrypts strings itself. A file that opens without a password is loaded with password `''` so it is decrypted, not edited raw. Printing uses an unlocked copy in memory. Never store the password or key anywhere but memory.
 - Page insert/delete (`App.changePages`) rewrites the base bytes with pdf-lib, remaps annotation page indexes, then reloads (reset → open). Undo is the toast; it is not in the annotation undo stack.
 - Infinite canvas files: `/InkPDFData` has a `canvas` field (`bg`, `view`). The page is regenerated on every save from the content bounds + 24 pt; transform user→scene is `[k,0,0,-k,left,bottom]` (k = UserUnit, >1 only past 14,000 pt). The screen background (CSS) and the PDF pattern both anchor cells at scene multiples of `CELL`.
 - Untitled documents have `doc.path === ''`; Save goes to Save As (main resolves a bare name into Documents). New PDF in a window that has a document opens a new window (`win:new` carries the spec; `app:initial` returns it as `newDoc`).
@@ -42,6 +43,5 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 ## Known gaps / improvement ideas
 
 - Text, equations and graphs are images in other readers (could emit `/FreeText` for plain text).
-- Encrypted PDFs are saved unencrypted.
 - No Read Aloud, no page reorder (insert/delete exist), no form-field editing beyond filling.
 - Installer is unsigned.

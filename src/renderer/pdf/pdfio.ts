@@ -47,7 +47,14 @@ function indexOfBytes(hay: Uint8Array, needle: string): number {
 export async function readInk(bytes: Uint8Array, password?: string): Promise<InkContent> {
   // Files written by this app keep their catalog uncompressed, so a byte search finds the marker.
   if (indexOfBytes(bytes, '/' + DATA) < 0) return { base: bytes, pages: {}, found: 0 };
-  const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true, password } as any);
+  // A protected file that opens without a password still has to be decrypted to be read.
+  let doc: PDFDocument;
+  try {
+    doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true, password: password ?? '' } as any);
+  } catch (err) {
+    if (password !== undefined) throw err;
+    doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true } as any);
+  }
   const raw = doc.catalog.lookup(PDFName.of(DATA));
   let pages: Record<number, string[]> = {};
   let canvas: CanvasMeta | undefined;
@@ -92,10 +99,12 @@ export interface WriteInput {
   onProgress?: (done: number, total: number) => void;
   /** Extra fields stored with the editable data (an infinite canvas stores its background and view). */
   meta?: Record<string, unknown>;
+  /** Runs last, right before saving (used to lock a password-protected file again, see security.ts). */
+  beforeSave?: (doc: PDFDocument) => Promise<void>;
 }
 
 /** Returns the base document with the annotations added. */
-export async function writeInk({ base, pages, transforms, password, onProgress, meta }: WriteInput): Promise<Uint8Array> {
+export async function writeInk({ base, pages, transforms, password, onProgress, meta, beforeSave }: WriteInput): Promise<Uint8Array> {
   const doc = await PDFDocument.load(base, { updateMetadata: false, ignoreEncryption: true, password } as any);
   const pdfPages = doc.getPages();
   const total = [...pages.values()].reduce((s, l) => s + l.length, 0);
@@ -119,6 +128,7 @@ export async function writeInk({ base, pages, transforms, password, onProgress, 
     const payload = JSON.stringify({ v: 1, app: 'Ink PDF', pages: stored, ...meta });
     doc.catalog.set(PDFName.of(DATA), doc.context.register(doc.context.flateStream(payload)));
   }
+  await beforeSave?.(doc);
   return doc.save({ useObjectStreams: false, updateFieldAppearances: false });
 }
 

@@ -514,6 +514,103 @@ await app.close();
   const okSize = Math.abs(sz.width - (bounds.w + 48)) < 0.5 && Math.abs(sz.height - (bounds.h + 48)) < 0.5;
   check('canvas saves as one page that fits the drawing (+24 pt margin)', d.getPageCount() === 1 && okSize && json.canvas?.bg === 'grid' && (d.getPage(0).node.Annots()?.size() ?? 0) === 2, `page ${sz.width.toFixed(1)}x${sz.height.toFixed(1)} vs drawing ${bounds.w.toFixed(1)}x${bounds.h.toFixed(1)}`);
 }
+
+// ---------------------------------------------------------------- password-protected PDFs keep their protection
+// Made-up passwords for the test only.
+{
+  const OPEN = 'made-up-open-123', OWNER = 'made-up-owner-456', OWNER2 = 'made-up-owner-789';
+  const lockFile = async (name, opts) => {
+    const d = await PDFDocument.load(fs.readFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf')));
+    d.encrypt(opts);
+    const f = path.join(work, name);
+    fs.writeFileSync(f, await d.save({ useObjectStreams: false }));
+    return f;
+  };
+  const encryptDict = async f => {
+    const ctx = (await PDFDocument.load(fs.readFileSync(f), { ignoreEncryption: true })).context;
+    const e = ctx.lookup(ctx.trailerInfo.Encrypt);
+    return e ? ['V', 'R', 'O', 'U', 'P'].map(k => String(e.get(PDFName.of(k)))).join('|') : null;
+  };
+  // Opens with pdf.js (the engine of Firefox and many readers): page 1's text and its annotations.
+  const readWith = async (f, password) => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(f)), password, verbosity: 0 });
+    try {
+      const d = await task.promise;
+      const p = await d.getPage(1);
+      return { text: (await p.getTextContent()).items[0]?.str, annots: (await p.getAnnotations()).map(a => [a.subtype, a.id]) };
+    } catch (e) {
+      return { error: e.name };
+    } finally {
+      await task.destroy();
+    }
+  };
+  // Annotation ids (/NM) as written by Ink PDF, read back through the decryption: proves strings were encrypted correctly.
+  const names = async (f, password) => {
+    const d = await PDFDocument.load(fs.readFileSync(f), { ignoreEncryption: true, password, updateMetadata: false });
+    const a = d.getPage(0).node.Annots();
+    return a ? a.asArray().map(r => d.context.lookup(r).lookup(PDFName.of('NM'))?.decodeText()) : [];
+  };
+  const scanFor = (dir, secret) => {
+    const hits = [];
+    const needles = [Buffer.from(secret, 'utf8'), Buffer.from(secret, 'utf16le')];
+    const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (needles.some(n => fs.readFileSync(p).includes(n))) hits.push(e.name); } };
+    walk(dir);
+    return hits;
+  };
+
+  // 1. A file with an open password (AES-256).
+  const f1 = await lockFile('locked.pdf', { userPassword: OPEN, ownerPassword: OWNER, permissions: { printing: 'highResolution', annotating: true, copying: false, modifying: false } });
+  const dict1 = await encryptDict(f1);
+  let a = await electron.launch({ executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'), args: [path.join(root, 'dist', 'main.js'), f1], env: { ...process.env, INK_PDF_USER_DATA: userData } });
+  let w = await a.firstWindow();
+  const errs = [];
+  w.on('pageerror', e => errs.push(e.message));
+  await w.setViewportSize({ width: 1280, height: 860 });
+  await w.locator('dialog', { hasText: 'Password required' }).waitFor({ timeout: 20000 });
+  await w.locator('dialog input[type="password"]').fill(OPEN);
+  await w.locator('dialog button:has-text("Open")').click();
+  await w.waitForFunction(() => window.__app?.doc && document.querySelectorAll('.pdfViewer .page canvas').length > 0, null, { timeout: 20000 });
+  await w.waitForTimeout(500);
+  await w.keyboard.press('p');
+  const lb = await pageBox(w, 1);
+  await stroke(w, [[lb.x + 120, lb.y + 420], [lb.x + 260, lb.y + 460]]);
+  await w.keyboard.press('Control+s');
+  await w.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  await a.close();
+  const noPw = await readWith(f1), withOpen = await readWith(f1, OPEN), withOwner = await readWith(f1, OWNER);
+  check('a saved protected PDF still asks for its password, and the same open and owner passwords work',
+    noPw.error === 'PasswordException' && withOpen.text === 'Fixture page 1' && withOwner.text === 'Fixture page 1' && withOpen.annots.some(([t]) => t === 'Ink'),
+    JSON.stringify({ noPw, withOpen, withOwner }));
+  const ids1 = await names(f1, OPEN);
+  check('its protection settings are unchanged and the new annotation reads correctly', (await encryptDict(f1)) === dict1 && ids1.length === 1 && /^o/.test(ids1[0] ?? ''), JSON.stringify({ same: (await encryptDict(f1)) === dict1, ids1 }));
+  check('the password is not written to any app file (settings, recent files, backups)', scanFor(userData, OPEN).length === 0 && scanFor(userData, OWNER).length === 0, scanFor(userData, OPEN).join(', '));
+  a = await electron.launch({ executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'), args: [path.join(root, 'dist', 'main.js'), f1], env: { ...process.env, INK_PDF_USER_DATA: userData } });
+  w = await a.firstWindow();
+  await w.locator('dialog', { hasText: 'Password required' }).waitFor({ timeout: 20000 });
+  await w.locator('dialog input[type="password"]').fill(OPEN);
+  await w.locator('dialog button:has-text("Open")').click();
+  await w.waitForFunction(() => window.__app?.doc && document.querySelectorAll('.pdfViewer .page canvas').length > 0, null, { timeout: 20000 });
+  await w.waitForTimeout(500);
+  check('reopened with its password, the annotation is editable', JSON.stringify(await counts(w)) === JSON.stringify({ 0: 1 }), JSON.stringify(await counts(w)));
+  await a.close();
+
+  // 2. A file that opens without a password but has an owner password and limits (older RC4 lock).
+  const f2 = await lockFile('restricted.pdf', { userPassword: '', ownerPassword: OWNER2, algorithm: 'RC4-128', allowWeakCryptography: true, permissions: { printing: false, copying: false, annotating: true } });
+  const dict2 = await encryptDict(f2);
+  const r = await launch(f2);
+  await r.win.keyboard.press('p');
+  const rb = await pageBox(r.win, 1);
+  await stroke(r.win, [[rb.x + 120, rb.y + 420], [rb.x + 260, rb.y + 460]]);
+  await r.win.keyboard.press('Control+s');
+  await r.win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  await r.app.close();
+  const open2 = await readWith(f2), ids2 = await names(f2, '');
+  check('a PDF with only an owner password keeps its lock, and its new annotation is readable', (await encryptDict(f2)) === dict2 && open2.text === 'Fixture page 1' && open2.annots.some(([t]) => t === 'Ink') && /^o/.test(ids2[0] ?? ''), JSON.stringify({ open2, ids2 }));
+  const r2 = await launch(f2);
+  check('reopened, its annotation is still editable', JSON.stringify(await counts(r2.win)) === JSON.stringify({ 0: 1 }) && errs.length === 0 && r.errors.length === 0, JSON.stringify(await counts(r2.win)));
+  await r2.app.close();
+}
 ({ app, win, errors } = await launchBlank(canvasFile));
 await win.waitForFunction(() => document.getElementById('app').classList.contains('is-canvas') && window.__app.ann.layers.get(0), null, { timeout: 10000 });
 const cvBack = await win.evaluate(() => ({ n: window.__app.ann.snapshot().get(0)?.length, b: window.__app.canvasBounds(), bg: window.__app.canvas.bg }));

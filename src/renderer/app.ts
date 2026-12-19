@@ -8,6 +8,7 @@ import { loadToolSettings, toolSettings, saveToolSettings } from './canvas/setti
 import type { ToolName } from './canvas/tool';
 import { makeGraph } from './math/graph';
 import { makeEquation } from './math/latex';
+import { applyLock, readLock, type Lock } from './pdf/security';
 import { PDFDocument } from '@cantoo/pdf-lib';
 import { CanvasView, type CanvasBg } from './canvas/canvasView';
 import { readInk, writeInk, type CanvasMeta } from './pdf/pdfio';
@@ -35,6 +36,8 @@ interface OpenDoc {
   base: Uint8Array;
   password?: string;
   hadInk: boolean;
+  /** Password protection to keep on save. In memory only, like the password. */
+  lock?: Lock | null;
 }
 
 /** Blank space around an infinite canvas drawing when it is saved as a page. */
@@ -287,9 +290,15 @@ export class App {
           throw err;
         }
       }
+      // Protection is read from the file as it is on disk; a file that opens without a password uses ''.
+      const lock = await readLock(bytes, password ?? '').catch(() => 'unsupported' as const);
+      if (lock === 'unsupported') toast('This PDF uses a kind of protection Ink PDF can’t keep. Saving will remove its password.', 7000);
+      const locked = lock && lock !== 'unsupported' ? lock : null;
+      if (locked) password ??= '';
       this.doc = { path: file.path, name: file.name, base: ink.base, password, hadInk: ink.found > 0 || Object.keys(ink.pages).length > 0 };
       if (ink.canvas) await this.enterCanvas(ink.pages[0] ?? [], ink.canvas);
       this.showDoc();
+      this.doc.lock = locked;
     } catch (err: any) {
       if (err?.message !== 'cancelled') {
         await showDialog({
@@ -411,7 +420,7 @@ export class App {
   }
 
   /** The canvas as one PDF page that fits the drawing, plus the editable data to reopen it as a canvas. */
-  private async buildCanvasBytes(): Promise<Uint8Array> {
+  private async buildCanvasBytes(keepLock = true): Promise<Uint8Array> {
     const cv = this.canvas!;
     this.ann.finishEditing();
     const list = this.ann.snapshot().get(0) ?? [];
@@ -434,7 +443,7 @@ export class App {
     // PDF user space -> scene: x = k·u + left, y = bottom − k·v.
     const t = [k, 0, 0, -k, box.x, box.y + box.h];
     const canvas: CanvasMeta = { bg: cv.bg, view: { x: cv.x, y: cv.y, z: cv.z } };
-    return writeInk({ base, pages: list.length ? new Map([[0, list]]) : new Map(), transforms: new Map([[0, t]]), meta: { canvas } });
+    return writeInk({ base, pages: list.length ? new Map([[0, list]]) : new Map(), transforms: new Map([[0, t]]), meta: { canvas }, beforeSave: lockWith(keepLock ? this.doc?.lock : null) });
   }
 
   private setCanvasBg(bg: CanvasBg) {
@@ -549,19 +558,19 @@ export class App {
     this.el.saveBtn.classList.toggle('attention', d);
   }
 
-  /** The current document with annotations and form values, as bytes. */
-  private async buildBytes(): Promise<Uint8Array> {
-    if (this.canvas) return this.buildCanvasBytes();
+  /** The current document with annotations and form values, as bytes. `keepLock` false skips the password lock (printing, in memory only). */
+  private async buildBytes(keepLock = true): Promise<Uint8Array> {
+    if (this.canvas) return this.buildCanvasBytes(keepLock);
     const d = this.doc!;
     this.ann.finishEditing();
     const pages = this.ann.snapshot();
     const pdfDoc = this.view.doc!;
     let base = d.base;
     if ((pdfDoc.annotationStorage as any).size > 0) base = await pdfDoc.saveDocument();
-    if (!pages.size && !d.hadInk && base === d.base) return base;
+    if (!pages.size && !d.hadInk && base === d.base && !d.lock) return base;
     const transforms = new Map<number, number[]>();
     for (const i of pages.keys()) transforms.set(i, await this.ann.baseTransform(i));
-    return writeInk({ base, pages, transforms, password: d.password });
+    return writeInk({ base, pages, transforms, password: d.password, beforeSave: lockWith(keepLock ? d.lock : null) });
   }
 
   async save(): Promise<boolean> {
@@ -625,7 +634,7 @@ export class App {
     if (!this.doc) return;
     toast('Preparing to print…', 1500);
     try {
-      const bytes = await this.buildBytes();
+      const bytes = await this.buildBytes(false);
       const r = await api.print(bytes, this.doc.name);
       if (!r.ok && r.error) toast('Printing failed: ' + r.error, 4000);
     } catch (err) {
@@ -1106,6 +1115,11 @@ async function askPassword(name: string, retry: boolean): Promise<string | null>
     actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Open', primary: true }],
   });
   return r === 'ok' ? input.value : null;
+}
+
+/** The step that locks a saved file again with its own password protection, if it had one. */
+function lockWith(lock: Lock | null | undefined) {
+  return lock ? (doc: PDFDocument) => applyLock(doc, lock) : undefined;
 }
 
 async function normalizeImage(f: Blob, maxSide: number): Promise<string> {
