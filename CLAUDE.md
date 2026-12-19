@@ -22,6 +22,7 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 - `src/renderer/app.ts` — shell UI, menus, shortcuts, open/save flow.
 - `src/renderer/pdf/viewer.ts` — wraps pdf.js `PDFViewer`. `pdfio.ts` — reads/writes our annotations with @cantoo/pdf-lib.
 - `src/renderer/canvas/` — one Fabric canvas per page (`layer.ts`), coordinator with undo (`annotations.ts`), tools in `tools/`. `canvasView.ts` is the infinite-canvas camera; in canvas mode `Annotations` drives a single layer (index 0) from it instead of pdf.js pages.
+- Favourite pens: `toolSettings.pen.favs` (max 9, three defaults); keys 1 to 9 call `App.useFavouritePen` (like P: the rail stays quiet); the pen flyout's Favourites row edits the list.
 - `src/renderer/canvas/textHighlight.ts` — highlight from selected text (pdf.js text layer → one box per line). `ui/textBar.ts` — the bar over selected text (reading mode only).
 - `src/renderer/pdf/templates.ts` — page backgrounds as PDF content (grid and dots are tiling patterns), new documents, insert page. `ui/pageDialogs.ts` — New PDF and Insert page dialogs.
 - `src/renderer/ui/` — rail and flyouts (`rail.ts`), tab strip (`tabbar.ts`), sidebar, dialogs.
