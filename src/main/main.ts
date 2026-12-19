@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { saveErrorMessage, writeAtomic } from './fileio';
 
 declare const __DEV__: boolean;
 
@@ -200,19 +201,6 @@ function pdfArg(argv: string[]): string | null {
 
 // ---------------------------------------------------------------- file helpers
 
-async function writeAtomic(target: string, bytes: Uint8Array) {
-  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.tmp`);
-  await fsp.writeFile(tmp, bytes);
-  try {
-    await fsp.rename(tmp, target);
-  } catch (err) {
-    // Rename can fail if another program holds the file; fall back to overwriting in place.
-    await fsp.rm(tmp, { force: true });
-    await fsp.writeFile(target, bytes);
-    void err;
-  }
-}
-
 /** Copies the file to the backups folder once per window session, before the first save. */
 const backedUp = new Set<string>();
 async function backupOnce(file: string) {
@@ -276,7 +264,7 @@ function wireIpc() {
       await writeAtomic(p, bytes);
       return { ok: true };
     } catch (err: any) {
-      return { ok: false, error: err?.code === 'EBUSY' || err?.code === 'EPERM' ? 'The file is open in another program or is read-only.' : String(err?.message ?? err) };
+      return { ok: false, error: saveErrorMessage(err) };
     }
   });
 
@@ -298,7 +286,7 @@ function wireIpc() {
       addRecent(p);
       return { ok: true };
     } catch (err: any) {
-      return { ok: false, error: String(err?.message ?? err) };
+      return { ok: false, error: saveErrorMessage(err) };
     }
   });
 
