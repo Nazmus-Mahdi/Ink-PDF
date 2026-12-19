@@ -256,7 +256,7 @@ li.open > .tree-item .twisty { transform: rotate(90deg); }
 
 /* ================================================================ floating surfaces */
 
-.acrylic, .rail, .flyout, .selbar, .findbar, .menu {
+.acrylic, .rail, .flyout, .selbar, .textbar, .findbar, .menu {
   background: var(--acrylic);
   -webkit-backdrop-filter: blur(28px) saturate(1.5);
   backdrop-filter: blur(28px) saturate(1.5);
@@ -360,6 +360,16 @@ input.swatch.custom::-webkit-color-swatch { border: 0; opacity: 0; }
 .sb.danger:hover { color: var(--danger); }
 .cdot { width: 18px; height: 18px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16); }
 .vsep { width: 1px; height: 20px; margin: 0 4px; background: var(--stroke-2); flex: none; }
+
+/* ---- bar over selected text (reading mode) */
+.textbar {
+  position: absolute; z-index: 29; left: 0; top: 0;
+  display: flex; flex-direction: row; align-items: center; gap: 2px;
+  padding: 4px; border-radius: var(--r-l);
+  will-change: transform;
+}
+.textbar .sb.hl-color { min-width: 30px; padding: 0 6px; }
+.textbar .cdot.small { width: 12px; height: 12px; }
 
 /* ---- find bar */
 .findbar {
