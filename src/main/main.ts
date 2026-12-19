@@ -222,6 +222,10 @@ async function backupOnce(file: string) {
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
   const dest = path.join(backupsDir(), `${path.parse(file).name} (before ${stamp}).pdf`);
   await fsp.copyFile(file, dest);
+  // Windows copies keep the original's modified date, and the clean-up below keeps the newest
+  // backups by that date. Without this, a backup of an older file could be deleted at once.
+  const now = new Date();
+  await fsp.utimes(dest, now, now);
   backedUp.add(key);
   // Keep the 60 newest backups.
   const files = (await fsp.readdir(backupsDir())).map(f => path.join(backupsDir(), f));
