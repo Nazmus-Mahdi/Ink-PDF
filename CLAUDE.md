@@ -30,6 +30,7 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 - Saves use `useObjectStreams:false` so `/InkPDFData` stays byte-searchable.
 - Text/equation/graph/image become `/Stamp` with a 600 dpi PNG appearance (`RASTER` in `pdfio.ts`); bitmaps are not upsampled; 36 MP cap.
 - pdf.js removes unknown children of a page div on reset; a MutationObserver re-attaches layers. Don't remove it.
+- Dark pages (`pages-dark` / `pages-auto` on `#app`, `ink.pageColor` in localStorage) is a CSS filter on `.canvasWrapper`, `.ink-layer`, `.annotationLayer` inside `.pdfViewer` and on thumbnails. Screen only: never change colours in the saved data for it.
 - Reading mode: `.ink-layer` has `pointer-events:none` so text selection and links work.
 - Open order: `ann.reset()` must run before `view.open()`. `open()` resolves after 'pagesinit' (it sets the start zoom there; pdf.js ignores earlier scale changes), and 'pagesinit' starts the page observer that `reset()` would otherwise disconnect.
 - Clipboard: Electron 45 has only the async `clipboard.read/write/has` API (no readImage). Copying annotations clears the system clipboard so an older picture doesn't win on Ctrl+V.

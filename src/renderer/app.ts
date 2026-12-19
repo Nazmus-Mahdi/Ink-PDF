@@ -83,6 +83,7 @@ export class App {
   async init() {
     loadToolSettings();
     this.buildShell();
+    this.applyPageColor();
     this.view = new DocViewer(this.el.container, this.el.container.querySelector('.pdfViewer') as HTMLDivElement);
     this.ann = new Annotations(this.view);
     this.sidebar = new Sidebar(this.view);
@@ -827,6 +828,7 @@ export class App {
       { label: 'Show in folder', icon: 'folderOpen', disabled: !has || !this.doc?.path, action: () => void api.showInFolder(this.doc!.path) },
       { separator: true },
       { label: 'Theme', icon: 'theme', action: () => this.themeMenu() },
+      { label: 'Page colour', icon: 'file', action: () => this.pageColorMenu() },
       { label: 'Keyboard shortcuts', icon: 'keyboard', hint: 'F1', action: () => this.showShortcuts() },
       { label: 'Backups of saved files', icon: 'archive', action: () => void api.openBackups() },
       { label: 'About Ink PDF', icon: 'info', action: () => this.about() },
@@ -851,6 +853,30 @@ export class App {
       { label: 'Light', checked: cur === 'light' ? true : undefined, action: () => set('light') },
       { label: 'Dark', checked: cur === 'dark' ? true : undefined, action: () => set('dark') },
     ]);
+  }
+
+  /**
+   * Page colour on screen: normal, dark (pages shown inverted, colours kept), or dark only
+   * while the app theme is dark. Only the view changes: saving and printing are not affected.
+   */
+  private pageColorMenu() {
+    const cur = pageColor();
+    showMenu(this.el.more, [
+      { label: 'Normal', checked: cur === 'normal' ? true : undefined, action: () => this.setPageColor('normal') },
+      { label: 'Dark pages', checked: cur === 'dark' ? true : undefined, action: () => this.setPageColor('dark') },
+      { label: 'Dark with a dark theme', checked: cur === 'auto' ? true : undefined, action: () => this.setPageColor('auto') },
+    ]);
+  }
+
+  setPageColor(c: PageColor) {
+    localStorage.setItem('ink.pageColor', c);
+    this.applyPageColor();
+  }
+
+  private applyPageColor() {
+    const c = pageColor();
+    this.root.classList.toggle('pages-dark', c === 'dark');
+    this.root.classList.toggle('pages-auto', c === 'auto');
   }
 
   private about() {
@@ -1077,6 +1103,13 @@ export class App {
 }
 
 // ---------------------------------------------------------------- helpers
+
+type PageColor = 'normal' | 'dark' | 'auto';
+
+function pageColor(): PageColor {
+  const c = localStorage.getItem('ink.pageColor');
+  return c === 'dark' || c === 'auto' ? c : 'normal';
+}
 
 function isPdf(b: Uint8Array) {
   const head = new TextDecoder().decode(b.subarray(0, Math.min(1024, b.length)));

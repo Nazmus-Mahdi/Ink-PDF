@@ -430,6 +430,72 @@ await app.close();
   const sz = d.getPage(2).getSize(), sz1 = d.getPage(1).getSize();
   check('saved file has the new grid page with annotations shifted', d.getPageCount() === 6 && hasPattern && annots.join() === '0,1,0,1,0,0' && Math.abs(sz.width - sz1.width) < 0.01 && Math.abs(sz.height - sz1.height) < 0.01, `pages=${d.getPageCount()} annots=${annots.join()} pattern=${hasPattern}`);
 }
+
+// ---------------------------------------------------------------- dark pages (screen only)
+{
+  const file = path.join(work, 'dark.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), file);
+  let s = await launch(file);
+  // Colour of the screen at a blank spot near the top-left corner of page 1.
+  const paper = async w => {
+    const b = await pageBox(w, 1);
+    const png = await w.screenshot({ clip: { x: b.x + 30, y: b.y + 30, width: 2, height: 2 } });
+    return s.app.evaluate(({ nativeImage }, b64) => { const bm = nativeImage.createFromBuffer(Buffer.from(b64, 'base64')).toBitmap(); return Math.round((bm[0] + bm[1] + bm[2]) / 3); }, png.toString('base64'));
+  };
+  const pageColour = async label => {
+    await s.win.locator('.more, [aria-label="More options"]').first().click();
+    await s.win.locator('.menu .item', { hasText: 'Page colour' }).click();
+    await s.win.locator('.menu .item', { hasText: label }).click();
+    await s.win.waitForTimeout(300);
+  };
+  const light0 = await paper(s.win);
+  await pageColour('Dark pages');
+  const dark1 = await paper(s.win);
+  await s.win.screenshot({ path: path.join(out, '24-dark-pages.png') });
+  check('Dark pages turns the paper dark on screen', light0 > 230 && dark1 < 50, `paper ${light0} → ${dark1}`);
+  // Draw and save while the pages are dark: the file keeps the real colour.
+  await s.win.evaluate(() => { window.__inkSettings.pen.color = '#c4314b'; });
+  await s.win.keyboard.press('p');
+  const db = await pageBox(s.win, 1);
+  await stroke(s.win, [[db.x + 120, db.y + 400], [db.x + 260, db.y + 440]]);
+  await s.win.keyboard.press('Escape');
+  await s.win.keyboard.press('Control+s');
+  await s.win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  await s.app.close();
+  {
+    const d = await PDFDocument.load(fs.readFileSync(file));
+    const a = d.getPage(0).node.Annots()?.lookup(0);
+    const c = a?.lookup(PDFName.of('C'))?.asArray().map(x => x.asNumber()) ?? [];
+    const want = [0xc4, 0x31, 0x4b].map(v => v / 255);
+    check('saving with dark pages keeps the real annotation colours in the file', c.length === 3 && c.every((v, i) => Math.abs(v - want[i]) < 0.01), JSON.stringify(c));
+  }
+  s = await launch(file);
+  const dark2 = await paper(s.win);
+  check('the page colour choice is remembered', dark2 < 50 && await s.win.evaluate(() => document.getElementById('app').classList.contains('pages-dark')), `paper ${dark2}`);
+  await pageColour('Dark with a dark theme');
+  await s.win.emulateMedia({ colorScheme: 'dark' });
+  await s.win.waitForTimeout(300);
+  const autoDark = await paper(s.win);
+  await s.win.emulateMedia({ colorScheme: 'light' });
+  await s.win.waitForTimeout(300);
+  const autoLight = await paper(s.win);
+  check('"Dark with a dark theme" follows the app theme', autoDark < 50 && autoLight > 230, `dark theme ${autoDark}, light theme ${autoLight}`);
+  await pageColour('Normal');
+  await s.win.emulateMedia({ colorScheme: 'dark' });
+  await s.win.waitForTimeout(300);
+  const normal = await paper(s.win);
+  check('Normal shows white paper again, even with a dark theme', normal > 230 && s.errors.length === 0, `paper ${normal} ${s.errors.slice(0, 2).join(' | ')}`);
+  // Submenus open from the More menu work with the mouse (Theme had the same problem as Page colour).
+  await s.win.locator('.more, [aria-label="More options"]').first().click();
+  await s.win.locator('.menu .item', { hasText: 'Theme' }).click();
+  await s.win.locator('.menu .item', { hasText: 'Light' }).click();
+  const themeSet = await s.win.evaluate(() => localStorage.getItem('ink.theme'));
+  await s.win.locator('.more, [aria-label="More options"]').first().click();
+  await s.win.locator('.menu .item', { hasText: 'Theme' }).click();
+  await s.win.locator('.menu .item', { hasText: 'Use system setting' }).click();
+  check('a submenu item can be clicked (Theme → Light)', themeSet === 'light' && (await s.win.evaluate(() => localStorage.getItem('ink.theme'))) === 'system', String(themeSet));
+  await s.app.close();
+}
 ({ app, win, errors } = await launch(pagesFile));
 check('reopened file keeps annotations on the right pages', JSON.stringify(await counts(win)) === JSON.stringify({ 1: 1, 3: 1 }), JSON.stringify(await counts(win)));
 await app.close();
