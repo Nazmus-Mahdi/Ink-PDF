@@ -12,9 +12,9 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 | `npm test` | Real-app end-to-end test (`tools/e2e.mjs`, 59 checks). Run after every change |
 | `npm run test:unit` | Fast checks of `src/main/fileio.ts` (atomic save) |
 | `npm run dist` | NSIS installer to `release/` |
+| `node tools/check-dpi.mjs <file.pdf>` | Prints resolution of saved image stamps |
 
 On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipped). CI: `.github/workflows/test.yml` on windows-latest.
-| `node tools/check-dpi.mjs <file.pdf>` | Prints resolution of saved image stamps |
 
 ## Layout
 
