@@ -25,6 +25,7 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 - `src/renderer/canvas/textHighlight.ts` — highlight from selected text (pdf.js text layer → one box per line). `ui/textBar.ts` — the bar over selected text (reading mode only).
 - `src/renderer/pdf/templates.ts` — page backgrounds as PDF content (grid and dots are tiling patterns), new documents, insert page. `ui/pageDialogs.ts` — New PDF and Insert page dialogs.
 - `src/renderer/ui/` — rail and flyouts (`rail.ts`), tab strip (`tabbar.ts`), sidebar, dialogs.
+- Signature (`ui/signature.ts`): the pad draws with perfect-freehand; the PNG (4× the pad, cropped to the ink) is kept in localStorage `ink.signature` only, and placed as an ordinary `kind: 'image'` object 160 pt wide.
 - `src/renderer/styles.css` — all styling, light/dark via variables.
 
 ## Invariants (break these and saved files go wrong)
