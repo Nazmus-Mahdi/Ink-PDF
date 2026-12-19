@@ -1449,11 +1449,11 @@ export class App {
         ['Ctrl+O', 'Open a PDF in a new tab'], ['Ctrl+Tab · Ctrl+Shift+Tab', 'Next tab · previous tab'], ['Ctrl+W', 'Close tab'],
       ]],
       ['Annotating', [
+        ['Z', 'Zoom box: write big, the ink lands small'],
         ['A', 'Show or hide the tools'], ['V · L', 'Select · lasso'], ['P · H · E', 'Pen · highlighter · eraser'], ['S · T', 'Shapes · text'],
         ['Ctrl+E · Ctrl+Shift+G', 'Equation · graph'], ['Ctrl+Z · Ctrl+Y', 'Undo · redo'], ['Ctrl+C · X · V · D', 'Copy · cut · paste · duplicate'],
         ['Delete', 'Delete selection'], ['Ctrl+] · Ctrl+[', 'Bring forward · send backward'], ['Space + drag · middle button', 'Pan'],
         ['Shift while drawing shapes', 'Square, circle, 15° angles'], ['Esc', 'Back to reading'],
-        ['Z', 'Zoom box: write big, the ink lands small'],
       ]],
     ];
     const body = h('div', { class: 'keys-wrap' }, ...groups.map(([title, rows]) => h('section', {},
