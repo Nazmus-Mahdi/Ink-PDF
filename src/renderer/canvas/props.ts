@@ -2,7 +2,8 @@
 import { FabricObject } from 'fabric';
 import type { GraphConfig } from '../math/graph';
 
-export type ObjKind = 'ink' | 'highlight' | 'shape' | 'text' | 'equation' | 'graph' | 'image';
+/** texthl: a highlight over selected PDF text (saved as a standard Highlight annotation). */
+export type ObjKind = 'ink' | 'highlight' | 'texthl' | 'shape' | 'text' | 'equation' | 'graph' | 'image';
 
 export interface InkData {
   /** Flat [x, y, pressure, ...] in the path's original coordinates. */
@@ -41,13 +42,15 @@ FabricObject.customProperties = ['id', 'kind', 'ink', 'eq', 'graph', 'locked'];
 
 /** Applies or clears the lock flags that stop an object from being transformed. */
 export function applyLock(o: FabricObject, locked: boolean) {
+  // A text highlight stays on its text: it can be recoloured or deleted, but not moved or resized.
+  const fixed = locked || o.kind === 'texthl';
   o.set({
     locked,
-    lockMovementX: locked,
-    lockMovementY: locked,
-    lockScalingX: locked,
-    lockScalingY: locked,
-    lockRotation: locked,
-    hasControls: !locked,
+    lockMovementX: fixed,
+    lockMovementY: fixed,
+    lockScalingX: fixed,
+    lockScalingY: fixed,
+    lockRotation: fixed,
+    hasControls: !fixed,
   });
 }

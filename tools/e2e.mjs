@@ -1,11 +1,12 @@
 // End-to-end test of the real app with real mouse and keyboard input.
 // Works on temporary copies of the test PDFs; never touches the originals.
 import { _electron as electron, chromium } from 'playwright-core';
-import { PDFDocument, PDFName, PDFDict, PDFRawStream, decodePDFRawStream } from '@cantoo/pdf-lib';
+import { PDFDocument, PDFName, PDFDict, PDFArray, PDFRef, PDFStream, PDFRawStream, decodePDFRawStream } from '@cantoo/pdf-lib';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(root, 'test-output');
@@ -25,7 +26,7 @@ const check = (name, ok, detail = '') => {
 
 async function launch(file) {
   const app = await electron.launch({
-    executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    executablePath: createRequire(import.meta.url)('electron'),
     args: [path.join(root, 'dist', 'main.js'), file],
     env: { ...process.env, INK_PDF_USER_DATA: userData },
   });
@@ -39,6 +40,26 @@ async function launch(file) {
   return { app, win, errors };
 }
 
+/** Objects in a saved file that nothing points to: hidden data that only makes the file bigger. */
+async function leftovers(file) {
+  const ctx = (await PDFDocument.load(fs.readFileSync(file), { updateMetadata: false })).context;
+  const seen = new Set();
+  const stack = [ctx.trailerInfo.Root, ctx.trailerInfo.Info, ctx.trailerInfo.Encrypt].filter(Boolean);
+  while (stack.length) {
+    const o = stack.pop();
+    if (o instanceof PDFRef) {
+      if (seen.has(o.tag)) continue;
+      seen.add(o.tag);
+      const t = ctx.lookup(o);
+      if (t) stack.push(t);
+    } else if (o instanceof PDFDict) for (const [, v] of o.entries()) stack.push(v);
+    else if (o instanceof PDFArray) for (let i = 0; i < o.size(); i++) stack.push(o.get(i));
+    else if (o instanceof PDFStream) stack.push(o.dict);
+  }
+  return ctx.enumerateIndirectObjects().filter(([ref]) => !seen.has(ref.tag)).length;
+}
+const savedToast = win => win.waitForFunction(() => /Saved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 15000 });
+
 const counts = win => win.evaluate(() => Object.fromEntries([...window.__app.ann.snapshot()].map(([k, v]) => [k, v.length])));
 const kinds = (win, page) => win.evaluate(p => (window.__app.ann.snapshot().get(p) ?? []).map(s => JSON.parse(s).kind), page);
 const pageBox = (win, n) => win.locator(`.pdfViewer .page[data-page-number="${n}"]`).boundingBox();
@@ -49,6 +70,81 @@ async function stroke(win, pts) {
   for (const [x, y] of pts.slice(1)) await win.mouse.move(x, y, { steps: 4 });
   await win.mouse.up();
   await win.waitForTimeout(120);
+}
+
+// ---------------------------------------------------------------- tabs: several PDFs in one window (fresh copies, nothing is saved)
+{
+  const { app, win, errors } = await launch(five);
+  const stubOpen = (a, files) => a.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: f }); }, files);
+  const tabState = () => win.evaluate(() => ({
+    tabs: [...document.querySelectorAll('.tabbar .tab')].map(t => ({ name: t.querySelector('.tab-name').textContent, on: t.classList.contains('on'), dirty: t.classList.contains('dirty') })),
+    bar: !document.querySelector('.tabbar').hidden,
+    name: document.querySelector('.docname').textContent,
+    pages: window.__app.view.pageCount,
+    edited: document.querySelector('.docstate').classList.contains('on'),
+    panes: [...document.querySelectorAll('.tab-pane')].filter(p => !p.hidden).length,
+  }));
+  const fivePages = await win.evaluate(() => window.__app.view.pageCount);
+  const annTotal = () => win.evaluate(() => [...window.__app.ann.snapshot().values()].flat().length);
+  const fiveObjs0 = await annTotal();
+  check('one document shows no tab bar', !(await tabState()).bar);
+  await stubOpen(app, [mixed]);
+  await win.keyboard.press('Control+o');
+  await win.waitForFunction(() => document.querySelectorAll('.tabbar .tab').length === 2 && window.__app.doc?.name === 'mixed-pages.pdf' && document.querySelectorAll('.tab-pane:not([hidden]) .page canvas').length > 0, null, { timeout: 15000 });
+  await win.waitForTimeout(500);
+  let ts = await tabState();
+  const mixedPages = ts.pages;
+  const mixedObjs0 = await annTotal();
+  check('Ctrl+O opens a second PDF in a new tab', ts.bar && ts.tabs.length === 2 && ts.tabs[1].on && ts.name === 'mixed-pages.pdf' && ts.panes === 1 && (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1, JSON.stringify(ts));
+  await win.screenshot({ path: path.join(out, '17-tabs.png') });
+  await win.keyboard.press('p');
+  { const bx = await win.locator('.tab-pane:not([hidden]) .page[data-page-number="1"]').boundingBox(); await stroke(win, [[bx.x + 60, bx.y + 60], [bx.x + 160, bx.y + 120]]); }
+  await win.keyboard.press('Escape');
+  ts = await tabState();
+  check('drawing marks only its own tab as edited', ts.edited && ts.tabs[1].dirty && !ts.tabs[0].dirty, JSON.stringify(ts.tabs));
+  await win.keyboard.press('Control+Tab');
+  await win.waitForTimeout(400);
+  ts = await tabState();
+  const fiveObjs = await annTotal();
+  check('Ctrl+Tab switches to the other tab with its own pages and annotations', ts.tabs[0].on && ts.name === 'five-pages.pdf' && ts.pages === fivePages && !ts.edited && fiveObjs === fiveObjs0 && ts.panes === 1, `${ts.name}: ${ts.pages} pages, ${fiveObjs} annotations`);
+  await win.locator('.tabbar .tab').nth(1).click();
+  await win.waitForTimeout(400);
+  ts = await tabState();
+  check('clicking a tab shows its document again, still edited', ts.tabs[1].on && ts.name === 'mixed-pages.pdf' && ts.pages === mixedPages && ts.edited && (await annTotal()) === mixedObjs0 + 1, JSON.stringify(ts));
+  await stubOpen(app, [five]);
+  await win.keyboard.press('Control+o');
+  await win.waitForTimeout(800);
+  ts = await tabState();
+  check('opening a PDF that is already open switches to its tab', ts.tabs.length === 2 && ts.tabs[0].on && ts.name === 'five-pages.pdf', JSON.stringify(ts.tabs));
+  await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].close(); });
+  await win.waitForSelector('dialog[open]', { timeout: 5000 });
+  const closeAsk = await win.locator('dialog[open] h2').textContent();
+  await win.locator('dialog[open] button:has-text("Cancel")').click();
+  await win.waitForTimeout(300);
+  check('closing the window asks about the edited tab, and Cancel keeps it open', closeAsk === 'Save changes to mixed-pages.pdf?' && (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1 && (await tabState()).name === 'mixed-pages.pdf', closeAsk);
+  await win.locator('.tabbar .tab.on .tab-x').click();
+  await win.waitForSelector('dialog[open]', { timeout: 5000 });
+  await win.locator('dialog[open] button:has-text("Don’t save")').click();
+  await win.waitForTimeout(400);
+  ts = await tabState();
+  const mixedSize = fs.statSync(mixed).size;
+  check('closing an edited tab asks first; Don’t save closes it and hides the tab bar', ts.tabs.length === 1 && !ts.bar && ts.name === 'five-pages.pdf' && ts.panes === 1 && fs.statSync(mixed).size === mixedSize, JSON.stringify(ts));
+  await app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('app:open-file', p), mixed);
+  await win.waitForFunction(() => document.querySelectorAll('.tabbar .tab').length === 2 && window.__app.doc?.name === 'mixed-pages.pdf', null, { timeout: 15000 });
+  check('a PDF opened from Explorer joins the window as a new tab', (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1);
+  await win.keyboard.press('Control+Shift+n');
+  await win.locator('dialog .card-opt[data-id="pages"]').click();
+  await win.locator('dialog button:has-text("Create")').click();
+  await win.waitForFunction(() => document.querySelectorAll('.tabbar .tab').length === 3 && window.__app.doc?.name === 'Untitled', null, { timeout: 10000 });
+  check('New PDF opens in a new tab', (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1, JSON.stringify((await tabState()).tabs));
+  for (let i = 0; i < 3; i++) {
+    await win.keyboard.press('Control+w');
+    await win.waitForTimeout(400);
+  }
+  ts = await tabState();
+  check('Ctrl+W closes tabs; the last one goes back to the start screen', ts.tabs.length === 1 && !ts.bar && (await win.evaluate(() => !window.__app.doc && document.getElementById('app').classList.contains('no-doc') && !document.querySelector('.start').hidden)) && (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1);
+  check('no errors with tabs', errors.length === 0, errors.slice(0, 3).join(' | '));
+  await app.close();
 }
 
 // ---------------------------------------------------------------- session 1: annotate and save
@@ -309,8 +405,8 @@ await win.keyboard.press('Control+s');
 await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
 const sizeAfter = fs.statSync(five).size;
 check('Ctrl+S writes into the same file', sizeAfter !== sizeBefore, `${sizeBefore} → ${sizeAfter} bytes`);
-const backups = fs.existsSync(path.join(userData, 'Backups')) ? fs.readdirSync(path.join(userData, 'Backups')) : [];
-check('a backup of the original is kept', backups.length === 1 && fs.statSync(path.join(userData, 'Backups', backups[0])).size === sizeBefore, backups.join(', '));
+const extraFiles = fs.readdirSync(path.dirname(five)).filter(f => /\.tmp$|\(before /i.test(f));
+check('saving keeps no older versions or temporary files', !fs.existsSync(path.join(userData, 'Backups')) && extraFiles.length === 0, extraFiles.join(', '));
 check('no errors in session 1', errors.length === 0, errors.slice(0, 3).join(' | '));
 await win.emulateMedia({ colorScheme: 'dark' });
 await win.waitForTimeout(300);
@@ -450,6 +546,111 @@ const payload = data instanceof PDFRawStream ? JSON.parse(new TextDecoder().deco
 check('saved file keeps the editable data', !!payload && Object.values(payload.pages).flat().length === totalBefore);
 const text = (await import('node:child_process')).execSync; void text;
 
+// ---------------------------------------------------------------- reorder pages: drag a thumbnail
+{
+  const file = path.join(work, 'reorder.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), file);
+  // Page order as the reader shows it: the first words of each page's text.
+  const order = async w => w.evaluate(async () => {
+    const doc = window.__app.view.doc;
+    const out = [];
+    for (let i = 1; i <= doc.numPages; i++) out.push((await (await doc.getPage(i)).getTextContent()).items[0].str.replace('Fixture page ', ''));
+    return out.join('');
+  });
+  const fileOrder = async f => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(f)), verbosity: 0 });
+    const d = await task.promise;
+    const out = [];
+    for (let i = 1; i <= d.numPages; i++) out.push((await (await d.getPage(i)).getTextContent()).items[0].str.replace('Fixture page ', ''));
+    await task.destroy();
+    return out.join('');
+  };
+  let { app, win, errors } = await launch(file);
+  // One stroke on page 1, two on page 2: the counts show where each page's annotations went.
+  await win.keyboard.press('p');
+  let pb = await pageBox(win, 1);
+  await stroke(win, [[pb.x + 100, pb.y + 300], [pb.x + 200, pb.y + 340]]);
+  await win.evaluate(() => { window.__app.view.page = 2; });
+  await win.waitForTimeout(600);
+  pb = await pageBox(win, 2);
+  await stroke(win, [[pb.x + 100, pb.y + 300], [pb.x + 200, pb.y + 340]]);
+  await stroke(win, [[pb.x + 100, pb.y + 400], [pb.x + 200, pb.y + 440]]);
+  await win.keyboard.press('Escape');
+  await win.locator('button[title="Pages and contents"]').click();
+  await win.waitForTimeout(800);
+  // Drag the first thumbnail below the third.
+  const t0 = await win.locator('.thumb').nth(0).boundingBox(), t2 = await win.locator('.thumb').nth(2).boundingBox();
+  await win.mouse.move(t0.x + t0.width / 2, t0.y + t0.height / 2);
+  await win.mouse.down();
+  await win.mouse.move(t0.x + t0.width / 2, t0.y + t0.height / 2 + 20, { steps: 4 });
+  await win.mouse.move(t2.x + t2.width / 2, t2.y + t2.height * 0.8, { steps: 12 });
+  await win.waitForTimeout(150);
+  const line = await win.locator('.drop-line').isVisible();
+  await win.screenshot({ path: path.join(out, '20-drag-page.png') });
+  await win.mouse.up();
+  await win.waitForFunction(() => /moved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 10000 });
+  await win.waitForTimeout(400);
+  const o1 = await order(win), c1 = await counts(win);
+  const thumbN = await win.locator('.thumb.on .thumb-n').textContent();
+  check('dragging a page thumbnail moves the page, with a drop line while dragging', line && o1 === '23145' && thumbN === '3', `${o1}, now on thumb ${thumbN}`);
+  check('annotations move with the dragged pages', JSON.stringify(c1) === JSON.stringify({ 0: 2, 2: 1 }), JSON.stringify(c1));
+  await win.screenshot({ path: path.join(out, '21-page-moved.png') });
+  await win.locator('#toast button:has-text("Undo")').click();
+  await win.waitForTimeout(1200);
+  check('undo puts the page and its annotations back', (await order(win)) === '12345' && JSON.stringify(await counts(win)) === JSON.stringify({ 0: 1, 1: 2 }), `${await order(win)} ${JSON.stringify(await counts(win))}`);
+  // A short click is still a click: it goes to the page and moves nothing.
+  await win.locator('.thumb').nth(3).click();
+  await win.waitForTimeout(500);
+  check('clicking a thumbnail still just goes to that page', (await win.evaluate(() => window.__app.view.page)) === 4 && (await order(win)) === '12345');
+  // Right-click menu: Move page down, then the last page up.
+  await win.locator('.thumb').nth(0).click({ button: 'right' });
+  await win.locator('.menu .item', { hasText: 'Move page down' }).click();
+  await win.waitForFunction(() => /moved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 10000 });
+  await win.waitForTimeout(600);
+  const upDisabled = await (async () => {
+    await win.locator('.thumb').nth(0).click({ button: 'right' });
+    const d = await win.locator('.menu .item', { hasText: 'Move page up' }).evaluate(el => el.disabled || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled'));
+    await win.keyboard.press('Escape');
+    return d;
+  })();
+  await win.locator('.thumb').nth(4).click({ button: 'right' });
+  await win.locator('.menu .item', { hasText: 'Move page up' }).click();
+  await win.waitForFunction(() => window.__app.view.page === 4 && /moved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 10000 });
+  await win.waitForTimeout(600);
+  const o2 = await order(win), c2 = await counts(win);
+  check('Move page up / down in the page menu', o2 === '21354' && upDisabled && JSON.stringify(c2) === JSON.stringify({ 0: 2, 1: 1 }), `${o2} ${JSON.stringify(c2)} first-page up disabled: ${upDisabled}`);
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  check('no errors reordering pages', errors.length === 0, errors.slice(0, 3).join(' | '));
+  await app.close();
+  const d = await PDFDocument.load(fs.readFileSync(file));
+  const ann = d.getPages().map(p => p.node.Annots()?.size() ?? 0).join();
+  check('saved file has the new page order and annotations on the right pages', (await fileOrder(file)) === '21354' && ann === '2,1,0,0,0', `${await fileOrder(file)} annots=${ann}`);
+  ({ app, win, errors } = await launch(file));
+  check('reopened file keeps the order and annotations', (await order(win)) === '21354' && JSON.stringify(await counts(win)) === JSON.stringify({ 0: 2, 1: 1 }), JSON.stringify(await counts(win)));
+  await app.close();
+
+  // A page turned by /Rotate and a cropped page keep their look when moved.
+  const mfile = path.join(work, 'reorder-mixed.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'mixed-pages.pdf'), mfile);
+  ({ app, win, errors } = await launch(mfile));
+  await win.locator('button[title="Pages and contents"]').click();
+  await win.waitForTimeout(800);
+  for (const n of [2, 1]) { // page 3 (turned) up twice, to the front
+    await win.locator('.thumb').nth(n).click({ button: 'right' });
+    await win.locator('.menu .item', { hasText: 'Move page up' }).click();
+    await win.waitForFunction(k => window.__app.view.page === k, n, { timeout: 10000 });
+    await win.waitForTimeout(500);
+  }
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  await app.close();
+  const md = await PDFDocument.load(fs.readFileSync(mfile));
+  const looks = md.getPages().map(p => `${p.getRotation().angle}/${Math.round(p.getCropBox().x)}`).join(' ');
+  check('moved pages keep their rotation and crop box', looks === '90/0 0/0 0/0 0/50' && errors.length === 0, looks);
+}
+
 // ---------------------------------------------------------------- session 2: reopen
 ({ app, win, errors } = await launch(five));
 await win.waitForTimeout(800);
@@ -459,6 +660,53 @@ const pdfjsAnnots = await win.locator('.page[data-page-number="1"] .annotationLa
 check('no duplicate copies drawn by the reader', pdfjsAnnots === 0, `pdf.js annotation elements on page 1: ${pdfjsAnnots}`);
 check('reopened file is clean (not edited)', !(await win.locator('.docstate.on').count()));
 await win.screenshot({ path: path.join(out, '09-reopened.png') });
+
+// Notes list: every annotation with its page, type, colour and text; click to jump; export.
+{
+  await win.locator('.more, [aria-label="More options"]').first().click();
+  await win.locator('.menu .item', { hasText: 'Notes list' }).click();
+  await win.waitForSelector('.notes .note', { timeout: 10000 });
+  const listed = await win.evaluate(() => ({
+    count: document.querySelector('.notes-count').textContent,
+    pages: [...document.querySelectorAll('.notes-page')].map(e => e.textContent),
+    items: [...document.querySelectorAll('.note')].map(e => [e.querySelector('.note-label').textContent, e.querySelector('.note-text')?.textContent ?? '']),
+  }));
+  await win.screenshot({ path: path.join(out, '09b-notes-list.png') });
+  const has = (label, text = '') => listed.items.some(([l, t]) => l === label && t.includes(text));
+  check('notes list shows every annotation by page, with type and text', listed.count === `${totalBefore} notes` && listed.items.length === totalBefore && listed.pages.join() === 'Page 1,Page 2,Page 3,Page 4'
+    && has('Text box', 'Check this step') && has('Equation', '\\sigma^2') && has('Graph', 'y = ') && has('Rectangle') && has('Highlighter') && has('Image'), JSON.stringify(listed));
+  // Click a note: the page scrolls to it and it is marked.
+  await win.evaluate(() => { window.__app.view.page = 4; });
+  await win.waitForTimeout(500);
+  await win.locator('.note', { hasText: 'Check this step' }).click();
+  await win.waitForTimeout(400);
+  const jump = await win.evaluate(() => {
+    const f = document.querySelector('.page[data-page-number="1"] .note-flash')?.getBoundingClientRect();
+    const c = document.querySelector('.doc-scroll').getBoundingClientRect();
+    return { page: window.__app.view.page, flash: !!f, inView: !!f && f.top >= c.top && f.bottom <= c.bottom };
+  });
+  check('clicking a note scrolls to it and marks it', jump.page === 1 && jump.flash && jump.inView, JSON.stringify(jump));
+  // The list follows changes: a highlighter stroke over the text line shows up with the words it covers.
+  const tl = await win.locator('.page[data-page-number="1"] .textLayer span:not(:empty)').nth(1).boundingBox();
+  await win.keyboard.press('h');
+  await stroke(win, [[tl.x + 2, tl.y + tl.height / 2], [tl.x + tl.width * 0.5, tl.y + tl.height / 2 + 1]]);
+  await win.waitForTimeout(600);
+  const live = await win.evaluate(() => ({ count: document.querySelector('.notes-count').textContent, texts: [...document.querySelectorAll('.note')].map(e => e.querySelector('.note-text')?.textContent ?? '') }));
+  check('the list updates and shows the words under a highlighter stroke', live.count === `${totalBefore + 1} notes` && live.texts.some(t => t.startsWith('Selectable text line')), JSON.stringify(live));
+  // Export as Markdown
+  const md = path.join(work, 'notes.md');
+  await app.evaluate(({ dialog }, t) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: t }); }, md);
+  await win.locator('.notes-head button', { hasText: 'Export' }).click();
+  await win.waitForFunction(() => /Notes saved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 10000 });
+  const mdText = fs.existsSync(md) ? fs.readFileSync(md, 'utf8') : '';
+  fs.writeFileSync(path.join(out, 'notes-export.md'), mdText);
+  const bullets = mdText.split('\n').filter(l => l.startsWith('- **')).length;
+  check('notes export as Markdown, grouped by page', mdText.startsWith('# Notes: five-pages.pdf') && mdText.includes('## Page 4') && mdText.includes('- **Text box** (black): Check this step') && /- \*\*Equation\*\*.*: `\\sigma\^2/.test(mdText) && /- \*\*Highlighter\*\* \(yellow\): “Selectable text line/.test(mdText) && bullets === totalBefore + 1, `${bullets} items`);
+  await win.keyboard.press('Control+z');
+  await win.keyboard.press('Escape');
+  await win.locator('button[title="Pages and contents"]').click();
+  await win.waitForTimeout(400);
+}
 // Second save must not duplicate annotations
 await win.keyboard.press('p');
 b = await pageBox(win, 1);
@@ -470,6 +718,169 @@ await app.close();
 const saved2 = await PDFDocument.load(fs.readFileSync(five));
 const n2 = saved2.getPages().reduce((s, p) => s + (p.node.Annots()?.size() ?? 0), 0);
 check('saving again does not duplicate annotations', n2 === totalBefore + 1, `${n2} annotations`);
+const left2 = await leftovers(five);
+check('saving again leaves no hidden leftovers in the file', left2 === 0, `${left2} unused objects`);
+// Open and save once more without changes: the file must not grow.
+const sizeSaved2 = fs.statSync(five).size;
+({ app, win, errors } = await launch(five));
+await win.keyboard.press('Control+s');
+await savedToast(win);
+await app.close();
+const sizeSaved3 = fs.statSync(five).size;
+check('open and save again keeps the same file size', Math.abs(sizeSaved3 - sizeSaved2) < sizeSaved2 * 0.01, `${sizeSaved2} → ${sizeSaved3} bytes`);
+
+// ---------------------------------------------------------------- text boxes are saved as real text
+{
+  const tbFile = path.join(work, 'text-boxes.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), tbFile);
+  ({ app, win, errors } = await launch(tbFile));
+  b = await pageBox(win, 1);
+  const typeBox = async (x, y, lines) => {
+    await win.keyboard.press('t');
+    await win.mouse.click(b.x + x, b.y + y);
+    for (let i = 0; i < lines.length; i++) {
+      if (i) await win.keyboard.press('Enter');
+      await win.keyboard.type(lines[i]);
+    }
+    await win.keyboard.press('Escape');
+    await win.waitForTimeout(150);
+  };
+  await typeBox(100, 220, ['Real text, café 42']);
+  await typeBox(100, 330, ['Line one', 'Line two']);
+  await typeBox(100, 450, ['বাংলা লেখা']);
+  await typeBox(380, 560, ['Turned text']);
+  // Turn the last box by 30° and make it bigger, as a user can with its handles.
+  await win.evaluate(() => {
+    const t = window.__app.ann.layers.get(0).canvas.getObjects().filter(o => o.kind === 'text').at(-1);
+    t.rotate(30);
+    t.set({ scaleX: 1.5, scaleY: 1.5 });
+    t.setCoords();
+    window.__app.ann.layers.get(0).canvas.fire('object:modified', { target: t });
+  });
+  await win.keyboard.press('v');
+  // Where each box's first line is on the page, in PDF points (y up), as the app lays it out.
+  const expect = await win.evaluate(async () => {
+    const t = await window.__app.ann.baseTransform(0); // user -> scene
+    const det = t[0] * t[3] - t[1] * t[2];
+    const inv = [t[3] / det, -t[1] / det, -t[2] / det, t[0] / det, (t[2] * t[5] - t[3] * t[4]) / det, (t[1] * t[4] - t[0] * t[5]) / det];
+    const toUser = (x, y) => [inv[0] * x + inv[2] * y + inv[4], inv[1] * x + inv[3] * y + inv[5]];
+    const k = Math.sqrt(Math.abs(det)); // scene units per point
+    return window.__app.ann.layers.get(0).canvas.getObjects().filter(o => o.kind === 'text').map(o => {
+      const m = o.calcTransformMatrix();
+      const loc = (x, y) => toUser(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+      const top = o._getTopOffset(), left = o._getLeftOffset();
+      const h0 = o.getHeightOfLine(0);
+      return { text: o.text, angle: o.angle, left: loc(left, top)[0], top: loc(left, top)[1], bottom: loc(left, top + h0)[1], width: o.getLineWidth(0) * (o.scaleX ?? 1) / k };
+    });
+  });
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  check('no errors while saving text boxes', errors.length === 0, errors.slice(0, 3).join(' | '));
+  await app.close();
+
+  const tdoc = await PDFDocument.load(fs.readFileSync(tbFile));
+  const annots = tdoc.getPages()[0].node.Annots();
+  const found = [];
+  for (let i = 0; i < (annots?.size() ?? 0); i++) {
+    const d = annots.lookup(i);
+    if (!(d instanceof PDFDict) || !d.has(PDFName.of('InkPDF'))) continue;
+    const ap = d.lookup(PDFName.of('AP')).lookup(PDFName.of('N'));
+    const content = new TextDecoder('latin1').decode(decodePDFRawStream(ap).decode());
+    found.push({
+      subtype: d.get(PDFName.of('Subtype')).toString(),
+      contents: d.lookup(PDFName.of('Contents'))?.decodeText?.() ?? null,
+      da: d.lookup(PDFName.of('DA'))?.decodeText?.() ?? '',
+      vector: /\bTj\b/.test(content) && !/\bDo\b/.test(content),
+      picture: /\bDo\b/.test(content),
+    });
+  }
+  const want = ['Real text, café 42', 'Line one\nLine two', 'বাংলা লেখা', 'Turned text'];
+  check('each text box is saved as a FreeText annotation holding its text',
+    found.length === 4 && found.every(f => f.subtype === '/FreeText' && /\/Helv [\d.]+ Tf/.test(f.da)) && want.every(w => found.some(f => f.contents === w)),
+    JSON.stringify(found.map(f => [f.subtype, f.contents])));
+  const byText = w => found.find(f => f.contents === w);
+  check('Latin text is drawn as real text; text Helvetica can’t show keeps a picture',
+    byText(want[0])?.vector && byText(want[1])?.vector && byText(want[3])?.vector && byText(want[2])?.picture,
+    JSON.stringify(found.map(f => [f.contents, f.vector ? 'text' : f.picture ? 'picture' : '?'])));
+
+  // Draw the page the way another reader would (pdf.js with annotations) and find the dark text pixels.
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(tbFile)), disableFontFace: true, verbosity: 0 }).promise;
+  const pg = await pdf.getPage(1);
+  const S = 3;
+  const vp = pg.getViewport({ scale: S });
+  const cnv = createCanvas(Math.ceil(vp.width), Math.ceil(vp.height));
+  await pg.render({ canvas: cnv, canvasContext: cnv.getContext('2d'), viewport: vp, annotationMode: pdfjs.AnnotationMode.ENABLE }).promise;
+  const img = cnv.getContext('2d').getImageData(0, 0, cnv.width, cnv.height);
+  // The same page without annotations, so only the text boxes' pixels count.
+  const cnv0 = createCanvas(cnv.width, cnv.height);
+  await pg.render({ canvas: cnv0, canvasContext: cnv0.getContext('2d'), viewport: vp, annotationMode: pdfjs.AnnotationMode.DISABLE }).promise;
+  const img0 = cnv0.getContext('2d').getImageData(0, 0, cnv.width, cnv.height);
+  fs.writeFileSync(path.join(out, '26-text-boxes-other-reader.png'), await cnv.encode('png'));
+  const [, , , pageTop] = pg.view;
+  // Dark pixels inside a box given in PDF points.
+  const ink = (x0, y0, x1, y1) => {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, n = 0;
+    for (let py = Math.max(0, Math.floor((pageTop - y1) * S)); py < Math.min(img.height, Math.ceil((pageTop - y0) * S)); py++) {
+      for (let px = Math.max(0, Math.floor(x0 * S)); px < Math.min(img.width, Math.ceil(x1 * S)); px++) {
+        const o = (py * img.width + px) * 4;
+        const d = Math.abs(img.data[o] - img0.data[o]) + Math.abs(img.data[o + 1] - img0.data[o + 1]) + Math.abs(img.data[o + 2] - img0.data[o + 2]);
+        if (d > 150) {
+          n++;
+          minX = Math.min(minX, px); maxX = Math.max(maxX, px); minY = Math.min(minY, py); maxY = Math.max(maxY, py);
+        }
+      }
+    }
+    return { n, left: minX / S, right: (maxX + 1) / S, top: pageTop - minY / S, bottom: pageTop - (maxY + 1) / S };
+  };
+  const pos = expect.filter(e => !e.angle && e.text !== want[2]).map(e => {
+    const got = ink(e.left - 30, e.bottom - 30, e.left + e.width + 60, e.top + 30);
+    return { text: e.text, n: got.n, dx: +(got.left - e.left).toFixed(1), dTop: +(e.top - got.top).toFixed(1), dBottom: +(got.bottom - e.bottom).toFixed(1), w: +((got.right - got.left) / e.width).toFixed(2) };
+  });
+  check('another reader shows the text where the app shows it, about the same size',
+    pos.length === 2 && pos.every(p => p.n > 50 && Math.abs(p.dx) < 2 && p.dTop > -1 && p.dTop < 8 && p.w > 0.8 && p.w <= 1.02),
+    JSON.stringify(pos));
+  const turned = expect.find(e => e.angle);
+  check('a turned, enlarged text box is drawn turned', turned && ink(turned.left - 10, turned.top - 120, turned.left + 220, turned.top + 10).n > 50, JSON.stringify(turned));
+  await pdf.loadingTask.destroy();
+
+  // Reopen: the boxes come back as editable text (once each), and the file is not marked edited.
+  ({ app, win, errors } = await launch(tbFile));
+  const back = await win.evaluate(() => (window.__app.ann.snapshot().get(0) ?? []).map(s => JSON.parse(s)).filter(o => o.kind === 'text').map(o => o.text));
+  const drawn = await win.locator('.page[data-page-number="1"] .annotationLayer section').count();
+  await win.screenshot({ path: path.join(out, '27-text-boxes-reopened.png') });
+  check('reopened, the text boxes are editable again, with no second copy', want.every(w => back.includes(w)) && back.length === 4 && drawn === 0, `${back.join(' | ')}; reader copies: ${drawn}`);
+  await app.close();
+
+  // A file saved by an older Ink PDF (text boxes as picture stamps) still opens with editable text boxes.
+  const oldDoc = await PDFDocument.load(fs.readFileSync(tbFile));
+  const ctx = oldDoc.context;
+  const p1 = oldDoc.getPages()[0];
+  const list = p1.node.Annots();
+  for (let i = 0; i < list.size(); i++) {
+    const d = list.lookup(i);
+    if (d instanceof PDFDict && d.get(PDFName.of('Subtype'))?.toString() === '/FreeText') {
+      for (const key of ['Contents', 'DA', 'DS', 'RC', 'Q', 'BS']) d.delete(PDFName.of(key));
+      d.set(PDFName.of('Subtype'), PDFName.of('Stamp'));
+      d.set(PDFName.of('Name'), PDFName.of('TextNote'));
+    }
+  }
+  // Older versions also stored the editable data one byte per character (pdf-lib's string handling).
+  const dataRef = oldDoc.catalog.get(PDFName.of('InkPDFData'));
+  const json = new TextDecoder().decode(decodePDFRawStream(oldDoc.catalog.lookup(PDFName.of('InkPDFData'))).decode());
+  ctx.assign(dataRef, ctx.flateStream(json));
+  const oldFile = path.join(work, 'old-text-boxes.pdf');
+  fs.writeFileSync(oldFile, await oldDoc.save({ useObjectStreams: false }));
+  ({ app, win, errors } = await launch(oldFile));
+  const oldBack = await win.evaluate(() => (window.__app.ann.snapshot().get(0) ?? []).map(s => JSON.parse(s)).filter(o => o.kind === 'text').map(o => o.text));
+  const oldDrawn = await win.locator('.page[data-page-number="1"] .annotationLayer section').count();
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 }).catch(() => {});
+  // Its Bangla box was already damaged by the older version (high bytes dropped); the rest must be exact.
+  check('a file with old picture-style text boxes opens with them editable', [want[0], want[1], want[3]].every(w => oldBack.includes(w)) && oldBack.length === 4 && oldDrawn === 0 && errors.length === 0, `${oldBack.join(' | ')}; reader copies: ${oldDrawn}`);
+  await app.close();
+}
 
 // ---------------------------------------------------------------- mixed page sizes, rotation, crop box
 ({ app, win, errors } = await launch(mixed));
@@ -500,6 +911,162 @@ const frames = mdoc.getPages().map(p => {
   return [r[0] + sw - cb.x, r[1] + sw - cb.y, cb.x + cb.width - (r[2] - sw), cb.y + cb.height - (r[3] - sw)].map(v => Math.round(v));
 });
 check('rectangles align on rotated and cropped pages', frames.every(f => f && f.every(v => Math.abs(v - 20) <= 2)), JSON.stringify(frames));
+
+// ---------------------------------------------------------------- highlight selected text
+// Drags across the page text with the mouse, as a reader would, from one text span to another.
+async function selectText(win, n, from, to = from, { fromX = 0, vertical = false } = {}) {
+  await win.evaluate(p => { window.__app.view.page = p; }, n);
+  await win.waitForTimeout(600);
+  const spans = win.locator(`.page[data-page-number="${n}"] .textLayer span:not(:empty)`);
+  const a = await spans.nth(from).boundingBox(), z = await spans.nth(to).boundingBox();
+  if (vertical) {
+    await win.mouse.move(a.x + a.width / 2, a.y + 1);
+    await win.mouse.down();
+    await win.mouse.move(z.x + z.width / 2, z.y + z.height - 1, { steps: 10 });
+  } else {
+    await win.mouse.move(a.x + 1 + fromX, a.y + a.height / 2);
+    await win.mouse.down();
+    await win.mouse.move(z.x + z.width - 1, z.y + z.height / 2, { steps: 10 });
+  }
+  await win.mouse.up();
+  await win.waitForTimeout(300);
+  return win.evaluate(() => window.getSelection().toString());
+}
+const hlObjects = (win, page) => win.evaluate(p => (window.__app.ann.snapshot().get(p) ?? []).map(s => JSON.parse(s)).filter(o => o.kind === 'texthl').map(o => ({ rects: o.path.filter(c => c[0] === 'M').length, fill: o.fill, left: o.left, top: o.top })), page);
+// Highlight boxes of a saved file in PDF user space, by page: [x0, y0, x1, y1] per box, plus the raw QuadPoints.
+function savedHighlights(doc) {
+  return doc.getPages().map(p => {
+    const out = [];
+    const annots = p.node.Annots();
+    for (let i = 0; i < (annots?.size() ?? 0); i++) {
+      const d = annots.lookup(i);
+      if (!(d instanceof PDFDict) || d.get(PDFName.of('Subtype'))?.toString() !== '/Highlight') continue;
+      const q = d.lookup(PDFName.of('QuadPoints')).asArray().map(x => x.asNumber());
+      const boxes = [];
+      for (let k = 0; k < q.length; k += 8) {
+        const xs = [q[k], q[k + 2], q[k + 4], q[k + 6]], ys = [q[k + 1], q[k + 3], q[k + 5], q[k + 7]];
+        boxes.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+      }
+      const ap = d.lookup(PDFName.of('AP'))?.lookup(PDFName.of('N'));
+      const gs = ap?.dict.lookup(PDFName.of('Resources'))?.lookup(PDFName.of('ExtGState'))?.lookup(PDFName.of('GS0'));
+      out.push({ q, boxes, c: d.lookup(PDFName.of('C')).asArray().map(x => x.asNumber()), mark: d.has(PDFName.of('InkPDF')), blend: gs?.get(PDFName.of('BM'))?.toString() });
+    }
+    return out;
+  });
+}
+// Does a box cover a text line? Text item: baseline (x, y), font size s, width w, in user space.
+const covers = (b, [x, y, s, w]) => Math.abs(b[0] - x) < 2 && Math.abs(b[2] - (x + w)) < 2 && b[1] < y && b[3] > y + 0.5 * s && b[3] - b[1] < 1.6 * s;
+
+const hlFile = path.join(work, 'highlight.pdf');
+fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), hlFile);
+({ app, win, errors } = await launch(hlFile));
+// Two lines on page 1: from inside the title to the end of the text line.
+const sel1 = await selectText(win, 1, 0, 1, { fromX: 100 });
+const bar1 = await win.locator('.textbar').isVisible();
+await win.screenshot({ path: path.join(out, '17-text-selected.png') });
+check('selecting text shows the Highlight bar', bar1 && sel1.includes('page 1') && sel1.includes('gamma.'), JSON.stringify(sel1));
+await win.locator('.textbar .hl-color[data-color="#7ee081"]').click();
+await win.waitForTimeout(300);
+let hl = await hlObjects(win, 0);
+const hlState = await win.evaluate(() => ({ annotating: window.__app.ann.annotating, sel: window.getSelection().toString(), bar: !document.querySelector('.textbar').hidden }));
+await win.screenshot({ path: path.join(out, '18-text-highlighted.png') });
+check('Highlight marks the selected lines in the chosen colour, and stays in reading mode', hl.length === 1 && hl[0].rects === 2 && hl[0].fill === '#7ee081' && !hlState.annotating && !hlState.sel && !hlState.bar, JSON.stringify({ hl, hlState }));
+// The bar sits right over the text: the highlight's screen box matches the selected line.
+const fit = await win.evaluate(() => {
+  const l = window.__app.ann.layers.get(0);
+  const o = l.canvas.getObjects().find(x => x.kind === 'texthl');
+  const pts = o.getCoords().map(p => l.toClient(p.x, p.y));
+  const line = document.querySelectorAll('.page[data-page-number="1"] .textLayer span:not(:empty)')[1].getBoundingClientRect();
+  return { left: Math.min(...pts.map(p => p.x)) - line.left, bottom: Math.max(...pts.map(p => p.y)) - line.bottom };
+});
+check('highlight lines up with the text on screen', Math.abs(fit.left) < 2 && Math.abs(fit.bottom) < 2, JSON.stringify(fit));
+await win.keyboard.press('Control+z');
+await win.waitForTimeout(250);
+const hlUndo = (await hlObjects(win, 0)).length;
+await win.keyboard.press('Control+y');
+await win.waitForTimeout(250);
+check('undo and redo a text highlight', hlUndo === 0 && (await hlObjects(win, 0)).length === 1, `${hlUndo} after undo`);
+// H with text selected highlights it (page 2), in the remembered colour.
+const sel2 = await selectText(win, 2, 1);
+await win.keyboard.press('h');
+await win.waitForTimeout(300);
+const hl2 = await hlObjects(win, 1);
+const after2 = await win.evaluate(() => ({ annotating: window.__app.ann.annotating, tool: window.__app.ann.toolName }));
+check('H highlights the selected text instead of picking the highlighter', hl2.length === 1 && hl2[0].rects === 1 && hl2[0].fill === '#7ee081' && !after2.annotating, JSON.stringify({ sel2, hl2, after2 }));
+check('the bar stays hidden while annotating', await (async () => {
+  await win.keyboard.press('a');
+  await win.waitForTimeout(200);
+  const hidden = await win.locator('.textbar').isHidden();
+  await win.keyboard.press('Escape');
+  return hidden;
+})());
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+check('no errors highlighting text', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+{
+  const d = await PDFDocument.load(fs.readFileSync(hlFile));
+  const h = savedHighlights(d);
+  const p1 = h[0][0], p2 = h[1][0];
+  // Text of the fixture (user space): title at (60, 770) size 28, width 179; line at (60, 720) size 12, width 319.
+  const q = p1?.q ?? [];
+  const order = q[1] === q[3] && q[5] === q[7] && q[1] > q[5] && q[0] === q[4] && q[2] > q[0];
+  check('saved as a standard Highlight annotation with QuadPoints', !!p1 && p1.mark && p1.boxes.length === 2 && order && p1.blend === '/Multiply' && Math.abs(p1.c[0] - 0x7e / 255) < 0.01, JSON.stringify(p1));
+  check('the saved highlight covers the text in the file', !!p1 && covers(p1.boxes[1], [60, 720, 12, 319]) && p1.boxes[0][2] > 60 + 179 - 2 && p1.boxes[0][0] > 60 + 20 && !!p2 && covers(p2.boxes[0], [60, 720, 12, 319]), JSON.stringify(h.slice(0, 2).map(p => p.map(a => a.boxes.map(b => b.map(Math.round))))));
+  // pdf.js, the engine of Firefox and many other readers, sees a normal highlight.
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(hlFile)), verbosity: 0 });
+  const pd = await task.promise;
+  const list = await (await pd.getPage(1)).getAnnotations();
+  const a = list.find(x => x.subtype === 'Highlight');
+  check('other readers (pdf.js) read it as a Highlight with its own appearance', !!a && a.quadPoints?.length === 16 && a.hasAppearance, a ? `quadPoints=${a.quadPoints.length} appearance=${a.hasAppearance}` : list.map(x => x.subtype).join());
+  await task.destroy();
+}
+({ app, win, errors } = await launch(hlFile));
+await win.waitForTimeout(500);
+const back = await hlObjects(win, 0);
+const pdfjsHl = await win.locator('.page[data-page-number="1"] .annotationLayer section').count();
+check('reopening restores text highlights as editable, without copies', back.length === 1 && back[0].rects === 2 && (await hlObjects(win, 1)).length === 1 && pdfjsHl === 0 && !(await win.locator('.docstate.on').count()), JSON.stringify({ back, pdfjsHl }));
+// In annotate mode a highlight can be selected (to recolour or delete) but stays on its text.
+await win.keyboard.press('v');
+await win.waitForTimeout(300);
+const line = await win.locator('.page[data-page-number="1"] .textLayer span:not(:empty)').nth(1).boundingBox();
+await stroke(win, [[line.x + 40, line.y + line.height / 2], [line.x + 90, line.y + line.height / 2 + 60]]);
+const moved = (await hlObjects(win, 0))[0];
+const selbarColour = await win.locator('.selbar button[title="Colour"]').isVisible();
+check('a text highlight can be selected but not dragged off its text', selbarColour && Math.abs(moved.left - back[0].left) < 0.01 && Math.abs(moved.top - back[0].top) < 0.01, JSON.stringify({ selbarColour, before: back[0], after: moved }));
+await win.keyboard.press('Delete');
+await win.waitForTimeout(200);
+check('Delete removes a selected text highlight', (await hlObjects(win, 0)).length === 0);
+check('no errors with saved text highlights', errors.length === 0, errors.slice(0, 3).join(' | '));
+await win.keyboard.press('Control+z');
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+await app.close();
+
+// A page turned by /Rotate 90 and a page with a crop box: the highlight must still sit on the text.
+const hlMixed = path.join(work, 'highlight-mixed.pdf');
+fs.copyFileSync(path.join(root, 'test-fixtures', 'mixed-pages.pdf'), hlMixed);
+({ app, win, errors } = await launch(hlMixed));
+await win.evaluate(() => window.__app.view.setScale('page-fit')); // the turned page is wide
+const sel3 = await selectText(win, 3, 0, 0, { vertical: true });
+await win.keyboard.press('h');
+await win.waitForTimeout(300);
+const sel4 = await selectText(win, 4, 0);
+await win.keyboard.press('h');
+await win.waitForTimeout(300);
+await win.screenshot({ path: path.join(out, '19-highlight-cropped-page.png') });
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+check('no errors highlighting on rotated and cropped pages', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+{
+  const h = savedHighlights(await PDFDocument.load(fs.readFileSync(hlMixed)));
+  const r3 = h[2][0]?.boxes[0], r4 = h[3][0]?.boxes[0];
+  // Page 3: 'Rotated 90 page' at (50, 780), size 24, width 177. Page 4: 'Cropped page (cropbox 50,50)' at (60, 600), size 20, width 272.
+  check('highlights sit on the text of rotated and cropped pages', !!r3 && !!r4 && covers(r3, [50, 780, 24, 177]) && covers(r4, [60, 600, 20, 272]), JSON.stringify({ sel3, sel4, r3: r3?.map(Math.round), r4: r4?.map(Math.round) }));
+  fs.copyFileSync(hlFile, path.join(out, 'saved-highlight.pdf'));
+}
 
 // ---------------------------------------------------------------- pages: insert, delete, undo
 const pagesFile = path.join(work, 'insert.pdf');
@@ -545,14 +1112,90 @@ await app.close();
   const sz = d.getPage(2).getSize(), sz1 = d.getPage(1).getSize();
   check('saved file has the new grid page with annotations shifted', d.getPageCount() === 6 && hasPattern && annots.join() === '0,1,0,1,0,0' && Math.abs(sz.width - sz1.width) < 0.01 && Math.abs(sz.height - sz1.height) < 0.01, `pages=${d.getPageCount()} annots=${annots.join()} pattern=${hasPattern}`);
 }
+
+// ---------------------------------------------------------------- dark pages (screen only)
+{
+  const file = path.join(work, 'dark.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), file);
+  let s = await launch(file);
+  // Colour of the screen at a blank spot near the top-left corner of page 1.
+  const paper = async w => {
+    const b = await pageBox(w, 1);
+    const png = await w.screenshot({ clip: { x: b.x + 30, y: b.y + 30, width: 2, height: 2 } });
+    return s.app.evaluate(({ nativeImage }, b64) => { const bm = nativeImage.createFromBuffer(Buffer.from(b64, 'base64')).toBitmap(); return Math.round((bm[0] + bm[1] + bm[2]) / 3); }, png.toString('base64'));
+  };
+  const pageColour = async label => {
+    await s.win.locator('.more, [aria-label="More options"]').first().click();
+    await s.win.locator('.menu .item', { hasText: 'Page colour' }).click();
+    await s.win.locator('.menu .item', { hasText: label }).click();
+    await s.win.waitForTimeout(300);
+  };
+  const light0 = await paper(s.win);
+  await pageColour('Dark pages');
+  const dark1 = await paper(s.win);
+  await s.win.screenshot({ path: path.join(out, '24-dark-pages.png') });
+  check('Dark pages turns the paper dark on screen', light0 > 230 && dark1 < 50, `paper ${light0} → ${dark1}`);
+  // Draw and save while the pages are dark: the file keeps the real colour.
+  await s.win.evaluate(() => { window.__inkSettings.pen.color = '#c4314b'; });
+  await s.win.keyboard.press('p');
+  const db = await pageBox(s.win, 1);
+  await stroke(s.win, [[db.x + 120, db.y + 400], [db.x + 260, db.y + 440]]);
+  await s.win.keyboard.press('Escape');
+  await s.win.keyboard.press('Control+s');
+  await s.win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  await s.app.close();
+  {
+    const d = await PDFDocument.load(fs.readFileSync(file));
+    const a = d.getPage(0).node.Annots()?.lookup(0);
+    const c = a?.lookup(PDFName.of('C'))?.asArray().map(x => x.asNumber()) ?? [];
+    const want = [0xc4, 0x31, 0x4b].map(v => v / 255);
+    check('saving with dark pages keeps the real annotation colours in the file', c.length === 3 && c.every((v, i) => Math.abs(v - want[i]) < 0.01), JSON.stringify(c));
+  }
+  s = await launch(file);
+  const dark2 = await paper(s.win);
+  check('the page colour choice is remembered', dark2 < 50 && await s.win.evaluate(() => document.getElementById('app').classList.contains('pages-dark')), `paper ${dark2}`);
+  await pageColour('Dark with a dark theme');
+  await s.win.emulateMedia({ colorScheme: 'dark' });
+  await s.win.waitForTimeout(300);
+  const autoDark = await paper(s.win);
+  await s.win.emulateMedia({ colorScheme: 'light' });
+  await s.win.waitForTimeout(300);
+  const autoLight = await paper(s.win);
+  check('"Dark with a dark theme" follows the app theme', autoDark < 50 && autoLight > 230, `dark theme ${autoDark}, light theme ${autoLight}`);
+  await pageColour('Normal');
+  await s.win.emulateMedia({ colorScheme: 'dark' });
+  await s.win.waitForTimeout(300);
+  const normal = await paper(s.win);
+  check('Normal shows white paper again, even with a dark theme', normal > 230 && s.errors.length === 0, `paper ${normal} ${s.errors.slice(0, 2).join(' | ')}`);
+  // Submenus open from the More menu work with the mouse (Theme had the same problem as Page colour).
+  await s.win.locator('.more, [aria-label="More options"]').first().click();
+  await s.win.locator('.menu .item', { hasText: 'Theme' }).click();
+  await s.win.locator('.menu .item', { hasText: 'Light' }).click();
+  const themeSet = await s.win.evaluate(() => localStorage.getItem('ink.theme'));
+  await s.win.locator('.more, [aria-label="More options"]').first().click();
+  await s.win.locator('.menu .item', { hasText: 'Theme' }).click();
+  await s.win.locator('.menu .item', { hasText: 'Use system setting' }).click();
+  check('a submenu item can be clicked (Theme → Light)', themeSet === 'light' && (await s.win.evaluate(() => localStorage.getItem('ink.theme'))) === 'system', String(themeSet));
+  await s.app.close();
+}
 ({ app, win, errors } = await launch(pagesFile));
 check('reopened file keeps annotations on the right pages', JSON.stringify(await counts(win)) === JSON.stringify({ 1: 1, 3: 1 }), JSON.stringify(await counts(win)));
+// Deleting a page must take its content out of the file too.
+await win.evaluate(() => window.__app.deletePage(6));
+await win.waitForFunction(() => window.__app.view.pageCount === 5, null, { timeout: 10000 });
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
 await app.close();
+{
+  const n = (await PDFDocument.load(fs.readFileSync(pagesFile))).getPageCount();
+  const left = await leftovers(pagesFile);
+  check('a deleted page leaves no hidden leftovers in the file', n === 5 && left === 0, `pages=${n}, ${left} unused objects`);
+}
 
 // ---------------------------------------------------------------- new PDF: pages and infinite canvas
 async function launchBlank(file) {
   const a = await electron.launch({
-    executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    executablePath: createRequire(import.meta.url)('electron'),
     args: [path.join(root, 'dist', 'main.js'), ...(file ? [file] : [])],
     env: { ...process.env, INK_PDF_USER_DATA: userData },
   });
@@ -589,6 +1232,109 @@ await app.close();
   const d = await PDFDocument.load(fs.readFileSync(newPages));
   const s0 = d.getPage(0).getSize();
   check('new PDF has 3 A4 pages and the drawing', d.getPageCount() === 3 && Math.round(s0.width) === 595 && Math.round(s0.height) === 842 && (d.getPage(0).node.Annots()?.size() ?? 0) === 1, `${d.getPageCount()} pages ${s0.width}x${s0.height}`);
+}
+
+// ---------------------------------------------------------------- merge and split
+{
+  // First words of each page, to see the page order: 'L' Letter, 'A' A4 landscape, 'R' rotated,
+  // 'C' cropped (mixed-pages.pdf), '1'..'5' (five-pages.pdf).
+  const firstWords = async f => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(f)), verbosity: 0 });
+    const d = await task.promise;
+    const out = [];
+    for (let i = 1; i <= d.numPages; i++) {
+      const s = (await (await d.getPage(i)).getTextContent()).items[0]?.str ?? '';
+      out.push(s.startsWith('Fixture page ') ? s.slice(13) : s[0]);
+    }
+    await task.destroy();
+    return out.join('');
+  };
+  const { createHash } = await import('node:crypto');
+  const sha = f => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+  const source = five; // saved in session 2: five pages with Ink PDF annotations
+  const srcHash = sha(source);
+  const srcCounts = await (async () => { const d = await PDFDocument.load(fs.readFileSync(source)); return d.getPages().map(p => p.node.Annots()?.size() ?? 0); })();
+  const target = path.join(work, 'merge.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'mixed-pages.pdf'), target);
+  const { app, win, errors } = await launch(target);
+  await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }); }, source);
+  const more = async label => {
+    await win.locator('.more, [aria-label="More options"]').first().click();
+    await win.locator('.menu .item', { hasText: label }).click();
+  };
+  await more('Add pages from PDF…');
+  await win.locator('dialog select[aria-label="Position"]').selectOption('end');
+  await win.screenshot({ path: path.join(out, '22-add-pages-dialog.png') });
+  await win.locator('dialog button:has-text("Add pages")').click();
+  await win.waitForFunction(() => window.__app.view.pageCount === 9, null, { timeout: 15000 });
+  await win.waitForTimeout(500);
+  const merged = await counts(win);
+  const want = Object.fromEntries(srcCounts.map((n, i) => [i + 4, n]).filter(([, n]) => n));
+  check('Add pages from PDF puts the pages at the end, with their annotations editable', JSON.stringify(merged) === JSON.stringify(want), `${JSON.stringify(merged)} vs ${JSON.stringify(want)}`);
+  await win.locator('#toast button:has-text("Undo")').click();
+  await win.waitForFunction(() => window.__app.view.pageCount === 4, null, { timeout: 10000 });
+  await win.waitForTimeout(300);
+  check('undo takes the added pages out again', Object.keys(await counts(win)).length === 0);
+  // Again, at the start this time; the open file's own annotations move down with their pages.
+  await win.keyboard.press('p');
+  const b1 = await pageBox(win, 1);
+  await stroke(win, [[b1.x + 100, b1.y + 300], [b1.x + 200, b1.y + 340]]);
+  await win.keyboard.press('Escape');
+  await more('Add pages from PDF…');
+  await win.locator('dialog select[aria-label="Position"]').selectOption('start');
+  await win.locator('dialog button:has-text("Add pages")').click();
+  await win.waitForFunction(() => window.__app.view.pageCount === 9, null, { timeout: 15000 });
+  await win.waitForTimeout(500);
+  const merged2 = await counts(win);
+  check('pages added at the start push the open file\'s pages and annotations down', merged2[5] === 1 && merged2[0] === srcCounts[0], JSON.stringify(merged2));
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  const savedOrder = await firstWords(target);
+  const savedAnnots = (await PDFDocument.load(fs.readFileSync(target))).getPages().map(p => p.node.Annots()?.size() ?? 0);
+  check('the merged file saves with all pages in order and the source file is untouched', savedOrder === '12345LARC' && savedAnnots.slice(0, 5).join() === srcCounts.join() && savedAnnots[5] === 1 && sha(source) === srcHash, `${savedOrder} annots=${savedAnnots.join()}`);
+
+  // Split: pages 1-2 into one new file.
+  const part = path.join(work, 'part.pdf');
+  await app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: f }); }, part);
+  const before = sha(target);
+  await more('Extract pages…');
+  await win.locator('dialog input[aria-label="Pages"]').fill('12');
+  await win.locator('dialog button:has-text("Extract")').click();
+  const bad = await win.locator('dialog .error').textContent();
+  await win.locator('dialog input[aria-label="Pages"]').fill('1-2, 6');
+  await win.screenshot({ path: path.join(out, '23-extract-dialog.png') });
+  await win.locator('dialog button:has-text("Extract")').click();
+  await win.waitForFunction(() => /saved to part\.pdf/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 15000 });
+  const partAnnots = (await PDFDocument.load(fs.readFileSync(part))).getPages().map(p => p.node.Annots()?.size() ?? 0);
+  check('Extract pages writes the chosen pages, with their annotations, to a new file', /from 1 to 9/.test(bad ?? '') && (await firstWords(part)) === '12L' && partAnnots.join() === [srcCounts[0], srcCounts[1], 1].join() && sha(target) === before, `${await firstWords(part)} annots=${partAnnots.join()} error="${bad}"`);
+  // Choosing the open file itself is refused.
+  await app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: f }); }, target);
+  await more('Extract pages…');
+  await win.locator('dialog button:has-text("Extract")').click();
+  await win.locator('dialog', { hasText: 'Pick another name' }).waitFor({ timeout: 5000 });
+  await win.locator('dialog button:has-text("OK")').click();
+  check('extracting over the open file is refused', sha(target) === before);
+  // One file per page, into a folder: a file already there is never replaced.
+  const dir = path.join(work, 'split');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'merge (page 7).pdf'), 'keep me');
+  await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }); }, dir);
+  await more('Extract pages…');
+  await win.locator('dialog input[aria-label="Pages"]').fill('6-8');
+  await win.locator('dialog select[aria-label="Output"]').selectOption('each');
+  await win.locator('dialog button:has-text("Extract")').click();
+  await win.waitForFunction(() => /3 files saved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 15000 });
+  const files = fs.readdirSync(dir).sort();
+  const pageOf = async f => (await firstWords(path.join(dir, f)));
+  check('one file per page, without replacing a file that is already there', files.join('|') === 'merge (page 6).pdf|merge (page 7) (2).pdf|merge (page 7).pdf|merge (page 8).pdf'
+    && fs.readFileSync(path.join(dir, 'merge (page 7).pdf'), 'utf8') === 'keep me' && (await pageOf('merge (page 6).pdf')) === 'L' && (await pageOf('merge (page 7) (2).pdf')) === 'A' && (await pageOf('merge (page 8).pdf')) === 'R', files.join(' | '));
+  check('no errors merging and splitting', errors.length === 0, errors.slice(0, 3).join(' | '));
+  await app.close();
+  // The extracted file opens in Ink PDF with its annotations editable.
+  const re = await launch(part);
+  check('extracted pages reopen with editable annotations', JSON.stringify(await counts(re.win)) === JSON.stringify(Object.fromEntries([[0, srcCounts[0]], [1, srcCounts[1]], [2, 1]].filter(([, n]) => n))), JSON.stringify(await counts(re.win)));
+  await re.app.close();
 }
 
 const canvasFile = path.join(work, 'canvas.pdf');
@@ -636,19 +1382,35 @@ check('reopening the saved canvas restores it as an editable canvas', cvBack.n =
 await win.screenshot({ path: path.join(out, '15-canvas-reopened.png') });
 await app.close();
 
+// ---------------------------------------------------------------- a file that fails to open stays out of Recent
+{
+  const broken = path.join(work, 'not-really.pdf');
+  fs.writeFileSync(broken, 'This is a text file with a .pdf name.');
+  ({ app, win, errors } = await launchBlank(broken));
+  await win.locator('dialog', { hasText: 'Can’t open this file' }).waitFor({ timeout: 10000 });
+  await win.locator('dialog button:has-text("OK")').click();
+  const recent = await win.evaluate(() => window.ink.recent());
+  await app.close();
+  const names = recent.map(r => r.name);
+  check('a file that fails to open is not added to Recent', !names.includes('not-really.pdf') && names.length > 0, names.join(', '));
+}
+
 // ---------------------------------------------------------------- other readers: Microsoft Edge
-const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] });
-const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
-await page.goto('file:///' + five.replace(/\\/g, '/'));
-await page.waitForTimeout(3500);
-await page.screenshot({ path: path.join(out, '10-saved-file-in-edge.png') });
-await page.goto('file:///' + mixed.replace(/\\/g, '/'));
-await page.waitForTimeout(3000);
-await page.screenshot({ path: path.join(out, '11-mixed-in-edge.png') });
-await page.goto('file:///' + canvasFile.replace(/\\/g, '/'));
-await page.waitForTimeout(3000);
-await page.screenshot({ path: path.join(out, '16-canvas-in-edge.png') });
-await browser.close();
+// Screenshots only (no checks): skipped where Edge is not installed, e.g. on Linux.
+const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] }).catch(() => null);
+if (browser) {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+  await page.goto('file:///' + five.replace(/\\/g, '/'));
+  await page.waitForTimeout(3500);
+  await page.screenshot({ path: path.join(out, '10-saved-file-in-edge.png') });
+  await page.goto('file:///' + mixed.replace(/\\/g, '/'));
+  await page.waitForTimeout(3000);
+  await page.screenshot({ path: path.join(out, '11-mixed-in-edge.png') });
+  await page.goto('file:///' + canvasFile.replace(/\\/g, '/'));
+  await page.waitForTimeout(3000);
+  await page.screenshot({ path: path.join(out, '16-canvas-in-edge.png') });
+  await browser.close();
+} else console.log('SKIP  Edge screenshots (Microsoft Edge not found)');
 
 fs.writeFileSync(path.join(out, 'e2e-results.json'), JSON.stringify(results, null, 1));
 fs.copyFileSync(five, path.join(out, 'saved-five-pages.pdf'));

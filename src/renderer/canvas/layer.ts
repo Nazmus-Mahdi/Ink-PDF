@@ -229,9 +229,9 @@ export class PageLayer implements Surface {
     const c = this.canvas;
     c.on('object:added', ({ target }) => {
       if (!target.id) target.id = uid('o');
-      if (target.kind === 'ink' || target.kind === 'highlight') target.perPixelTargetFind = true;
+      if (target.kind === 'ink' || target.kind === 'highlight' || target.kind === 'texthl') target.perPixelTargetFind = true;
       if (target.kind === 'shape' || target.kind === 'ink' || target.kind === 'highlight') target.strokeUniform = true;
-      if (target.locked) applyLock(target, true);
+      if (target.locked || target.kind === 'texthl') applyLock(target, !!target.locked);
       target.set({ borderColor: '#0f6cbd', cornerColor: '#ffffff', cornerStrokeColor: '#0f6cbd', cornerStyle: 'circle', transparentCorners: false, cornerSize: 9, borderScaleFactor: 1.2 });
     });
     c.on('object:modified', ({ target }) => {
@@ -480,7 +480,7 @@ export class PageLayer implements Surface {
       this.invalidate(o);
     }
     const active = this.canvas.getActiveObject();
-    if (active) active.set({ hasControls: !lock, lockMovementX: lock, lockMovementY: lock });
+    if (active?.type === 'activeselection') active.set({ hasControls: !lock, lockMovementX: lock, lockMovementY: lock });
     this.canvas.requestRenderAll();
     this.commit();
     this.host.onSelection(this);
@@ -489,7 +489,7 @@ export class PageLayer implements Surface {
   /** Recolours the selection (ink, shapes, text). */
   recolor(color: string) {
     for (const o of this.selected()) {
-      if (o.kind === 'ink' || o.kind === 'highlight') o.set({ fill: color });
+      if (o.kind === 'ink' || o.kind === 'highlight' || o.kind === 'texthl') o.set({ fill: color });
       else if (o.kind === 'shape') o.set({ stroke: color, fill: o.fill ? color + '33' : '' });
       else if (o.kind === 'text') o.set({ fill: color });
       else continue;

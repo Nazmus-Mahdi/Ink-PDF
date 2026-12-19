@@ -162,6 +162,38 @@ input, textarea { user-select: text; }
 @media (max-width: 960px) { .tb-center .tb.opt, .tb-center .tsep.opt { display: none; } }
 @media (max-width: 760px) { .quick { display: none; } }
 
+/* ================================================================ tabs */
+/* Only shown while two or more documents are open. */
+.tabbar {
+  flex: none; display: flex; align-items: flex-end; gap: 2px;
+  height: 34px; padding: 0 8px 0 10px;
+  background: var(--chrome);
+  -webkit-app-region: drag;
+}
+.tabbar[hidden] { display: none; }
+.tab-list { display: flex; align-items: flex-end; gap: 2px; min-width: 0; height: 100%; overflow-x: auto; scrollbar-width: none; }
+.tab-list::-webkit-scrollbar { display: none; }
+.tab {
+  position: relative; flex: 0 1 200px; width: 200px; min-width: 96px; height: 30px;
+  display: flex; align-items: center; gap: 4px; padding: 0 4px 0 12px;
+  border-radius: var(--r) var(--r) 0 0; color: var(--text-2); font-size: 12.5px;
+  cursor: default; -webkit-app-region: no-drag; transition: background 0.1s, color 0.1s;
+}
+.tab:hover { background: var(--hover); color: var(--text); }
+.tab.on { background: var(--stage); color: var(--text); box-shadow: 0 -1px 0 var(--stroke), 1px 0 0 var(--stroke), -1px 0 0 var(--stroke); }
+.tab.on::before { content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 2px; border-radius: 0 0 2px 2px; background: var(--accent); }
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tab-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tab-dot { display: none; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.tab.dirty .tab-dot { display: block; }
+.tab-x { display: grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--r-s); background: transparent; color: var(--text-2); opacity: 0; }
+.tab:hover .tab-x, .tab.on .tab-x, .tab-x:focus-visible { opacity: 1; }
+.tab-x:hover { background: var(--press); color: var(--text); }
+.tab-new { flex: none; display: grid; place-items: center; width: 30px; height: 28px; margin-bottom: 1px; padding: 0; border: 0; border-radius: var(--r); background: transparent; color: var(--text-2); -webkit-app-region: no-drag; }
+.tab-new:hover { background: var(--hover); color: var(--text); }
+/* The active tab joins the page area below it. */
+.has-tabs .stage { border-top-left-radius: 0; }
+
 /* ================================================================ body layout */
 
 .body { flex: 1; min-height: 0; display: flex; }
@@ -183,8 +215,26 @@ input, textarea { user-select: text; }
 .thumb-n { font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .thumb.on .thumb-frame { box-shadow: 0 0 0 2px var(--accent), 0 2px 6px rgba(0, 0, 0, 0.15); }
 .thumb.on .thumb-n { color: var(--accent); font-weight: 600; }
+.thumbs { position: relative; user-select: none; }
+.thumb.dragging { opacity: 0.4; }
+.reordering .thumb { cursor: grabbing; }
+.reordering .thumb:hover { background: transparent; }
+.drop-line { position: absolute; left: 12px; right: 12px; top: 0; height: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; }
 .side-empty { display: grid; justify-items: center; gap: 4px; padding: 40px 12px; color: var(--text-3); text-align: center; }
 .side-empty p { margin: 0; font-size: 12px; }
+/* ---- notes list */
+.notes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 8px; }
+.notes-count { font-size: 12px; color: var(--text-2); }
+.notes { display: flex; flex-direction: column; gap: 1px; }
+.notes-page { padding: 10px 6px 4px; font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+.note { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 6px; border: 0; border-radius: var(--r); background: transparent; color: var(--text); text-align: left; }
+.note:hover { background: var(--hover); }
+.note-ic { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: var(--r-s); color: var(--c, var(--text-2)); background: color-mix(in srgb, var(--c, transparent) 16%, transparent); }
+.note-body { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.note-label { font-size: 12.5px; }
+.note-text { font-size: 11.5px; color: var(--text-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
+.note-flash { position: absolute; z-index: 20; pointer-events: none; border-radius: 3px; box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-soft); animation: note-flash 1.6s ease-out forwards; }
+@keyframes note-flash { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
 .tree { list-style: none; margin: 0; padding: 0; }
 .tree .tree { display: none; }
 .tree li.open > .tree { display: block; }
@@ -209,6 +259,8 @@ li.open > .tree-item .twisty { transform: rotate(90deg); }
 .side-open .stage { border-left: 1px solid var(--stroke); }
 .no-doc .stage { background: var(--layer); }
 
+/* One pane per tab; only the active tab's pane is shown. */
+.tab-pane { position: absolute; inset: 0; overflow: clip; } /* clip: it must never scroll sideways */
 .doc-scroll { position: absolute; inset: 0; overflow: auto; outline: none; }
 .no-doc .doc-scroll { visibility: hidden; }
 .doc-scroll::-webkit-scrollbar { width: 12px; height: 12px; }
@@ -238,9 +290,25 @@ li.open > .tree-item .twisty { transform: rotate(90deg); }
 .annotating .textLayer, .annotating .annotationLayer { pointer-events: none !important; }
 .annotating .textLayer span { cursor: inherit; }
 
+/* Dark pages (More → Page colour): the rendered page, its annotations and the thumbnails are
+   shown inverted with the hue turned back, so white paper is dark grey, black text is light
+   and colours keep their hue. Screen only: saved files and printing are unchanged. */
+.pages-dark .pdfViewer .page { --page-bg-color: #1e1e1e; }
+.pages-dark .pdfViewer .canvasWrapper,
+.pages-dark .pdfViewer .ink-layer,
+.pages-dark .pdfViewer .annotationLayer,
+.pages-dark .thumb-frame { filter: invert(0.88) hue-rotate(180deg); }
+@media (prefers-color-scheme: dark) {
+  .pages-auto .pdfViewer .page { --page-bg-color: #1e1e1e; }
+  .pages-auto .pdfViewer .canvasWrapper,
+  .pages-auto .pdfViewer .ink-layer,
+  .pages-auto .pdfViewer .annotationLayer,
+  .pages-auto .thumb-frame { filter: invert(0.88) hue-rotate(180deg); }
+}
+
 /* ================================================================ floating surfaces */
 
-.acrylic, .rail, .flyout, .selbar, .findbar, .menu {
+.acrylic, .rail, .flyout, .selbar, .textbar, .findbar, .menu {
   background: var(--acrylic);
   -webkit-backdrop-filter: blur(28px) saturate(1.5);
   backdrop-filter: blur(28px) saturate(1.5);
@@ -360,6 +428,16 @@ input.swatch.custom::-webkit-color-swatch { border: 0; opacity: 0; }
 .sb.danger:hover { color: var(--danger); }
 .cdot { width: 18px; height: 18px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16); }
 .vsep { width: 1px; height: 20px; margin: 0 4px; background: var(--stroke-2); flex: none; }
+
+/* ---- bar over selected text (reading mode) */
+.textbar {
+  position: absolute; z-index: 29; left: 0; top: 0;
+  display: flex; flex-direction: row; align-items: center; gap: 2px;
+  padding: 4px; border-radius: var(--r-l);
+  will-change: transform;
+}
+.textbar .sb.hl-color { min-width: 30px; padding: 0 6px; }
+.textbar .cdot.small { width: 12px; height: 12px; }
 
 /* ---- find bar */
 .findbar {

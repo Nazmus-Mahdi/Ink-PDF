@@ -109,13 +109,22 @@ export class Rail {
     stage.addEventListener('pointerleave', () => this.scheduleHide());
     this.el.addEventListener('pointerenter', () => clearTimeout(this.hideTimer));
     this.flyout.addEventListener('pointerenter', () => clearTimeout(this.hideTimer));
-    document.addEventListener('pointerdown', e => {
-      if (this.flyout.hidden) return;
-      const t = e.target as Node;
-      if (!this.flyout.contains(t) && !this.el.contains(t) && !(t as HTMLElement).closest?.('.menu, .qt')) this.closeFlyout();
-    }, true);
+    document.addEventListener('pointerdown', this.onDocPointer, true);
     this.refresh();
     this.refreshHistory();
+  }
+
+  private onDocPointer = (e: PointerEvent) => {
+    if (this.flyout.hidden) return;
+    const t = e.target as Node;
+    if (!this.flyout.contains(t) && !this.el.contains(t) && !(t as HTMLElement).closest?.('.menu, .qt')) this.closeFlyout();
+  };
+
+  /** Stops listening to the page (the rail of a closed tab). */
+  dispose() {
+    document.removeEventListener('pointerdown', this.onDocPointer, true);
+    clearTimeout(this.hideTimer);
+    clearTimeout(this.showTimer);
   }
 
   /** Title-bar shortcuts for the most used tools. Same behaviour as the rail buttons. */
@@ -380,10 +389,10 @@ export class Rail {
     if (single && (single.kind === 'equation' || single.kind === 'graph')) {
       bar.append(h('button', { type: 'button', class: 'sb text', onclick: () => this.actions.edit(single) }, icon('edit', 16), h('span', {}, 'Edit')), h('div', { class: 'vsep' }));
     }
-    const recolorable = sel.filter(o => ['ink', 'shape', 'text', 'highlight'].includes(o.kind ?? ''));
+    const recolorable = sel.filter(o => ['ink', 'shape', 'text', 'highlight', 'texthl'].includes(o.kind ?? ''));
     if (recolorable.length) {
       const cur = colorOf(recolorable[0]);
-      const hl = recolorable.every(o => o.kind === 'highlight');
+      const hl = recolorable.every(o => o.kind === 'highlight' || o.kind === 'texthl');
       const btn = h('button', { type: 'button', class: 'sb', title: 'Colour', 'aria-label': 'Colour' }, h('span', { class: 'cdot', style: { '--c': cur } as any }));
       btn.addEventListener('click', () => palettePopover(btn, hl ? HIGHLIGHT_COLORS : INK_COLORS, cur, c => this.ann.recolor(c)));
       bar.append(btn, h('div', { class: 'vsep' }));

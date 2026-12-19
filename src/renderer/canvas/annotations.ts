@@ -5,6 +5,7 @@ import type { DocViewer } from '../pdf/viewer';
 import type { CanvasView } from './canvasView';
 import { invert, mul, PageLayer, type LayerHost, type Mat } from './layer';
 import { toolSettings } from './settings';
+import { makeTextHighlight, mergeLines, selectedTextRects, type Box } from './textHighlight';
 import type { ToolName } from './tool';
 
 interface Step {
@@ -406,6 +407,35 @@ export class Annotations extends Emitter implements LayerHost {
       if (k < 1) o.scale((o.scaleX ?? 1) * k);
     }
     l.insert(objs, this.visibleCenter(l));
+  }
+
+  /**
+   * Highlights the text selected in the reading view, one highlight per page.
+   * Returns the number of pages that got a highlight.
+   */
+  async highlightSelection(color = toolSettings.highlighter.color, opacity = toolSettings.highlighter.opacity): Promise<number> {
+    if (this.canvasView) return 0;
+    const sel = window.getSelection();
+    const byPage = selectedTextRects(sel);
+    let n = 0;
+    for (const [i, rects] of [...byPage].sort((a, b) => a[0] - b[0])) {
+      const l = await this.ensureLayer(i);
+      if (!l) continue;
+      this.updateGeometry(l);
+      const boxes: Box[] = rects.map(r => {
+        const pts = [l.toScene(r.left, r.top), l.toScene(r.right, r.top), l.toScene(r.left, r.bottom), l.toScene(r.right, r.bottom)];
+        const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+        return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+      });
+      const path = makeTextHighlight(mergeLines(boxes), color, opacity);
+      if (!path) continue;
+      l.canvas.add(path);
+      l.canvas.requestRenderAll();
+      l.commit();
+      n++;
+    }
+    if (n) sel?.removeAllRanges();
+    return n;
   }
 
   /** Replaces an object in place, keeping position, angle, scale, id and stacking. */
