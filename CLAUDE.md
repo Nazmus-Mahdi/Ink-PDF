@@ -19,6 +19,7 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 ## Layout
 
 - `src/main/main.ts` — window, `app://bundle/` protocol, file IO, recent files, print, single instance. `fileio.ts` — atomic save: temp file + rename, retried while Windows holds the file; never overwrites in place. `preload.ts` exposes `window.ink`.
+- Save a smaller copy (`pdf/compress.ts`): the saved bytes are compressed, but objects used by Ink PDF's own annotations (their appearances) are skipped, so stamps stay sharp and `/InkPDFData` is untouched. Images ≥ 60 KB in DeviceRGB/Gray/ICC(1 or 3), 8-bit, Flate or DCT, without masks/Decode/predictors are redrawn on an OffscreenCanvas and stored as JPEG if that is 20% smaller. Keeps `useObjectStreams:false`.
 - `src/renderer/app.ts` — shell UI, menus, shortcuts, open/save flow.
 - `src/renderer/pdf/viewer.ts` — wraps pdf.js `PDFViewer`. `pdfio.ts` — reads/writes our annotations with @cantoo/pdf-lib.
 - `src/renderer/canvas/` — one Fabric canvas per page (`layer.ts`), coordinator with undo (`annotations.ts`), tools in `tools/`. `canvasView.ts` is the infinite-canvas camera; in canvas mode `Annotations` drives a single layer (index 0) from it instead of pdf.js pages.
