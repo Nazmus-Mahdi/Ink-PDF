@@ -8,6 +8,7 @@ import { loadToolSettings, toolSettings, saveToolSettings } from './canvas/setti
 import type { ToolName } from './canvas/tool';
 import { makeGraph } from './math/graph';
 import { makeEquation } from './math/latex';
+import { ZoomBox } from './ui/zoomBox';
 import { PDFDocument } from '@cantoo/pdf-lib';
 import { CanvasView, type CanvasBg } from './canvas/canvasView';
 import { dropUnreachable, readInk, writeInk, type CanvasMeta } from './pdf/pdfio';
@@ -1180,6 +1181,24 @@ export class App {
     await this.ann.insert([img]);
   }
 
+  /** The zoom box for small handwriting (Z). Made on first use. */
+  private zb: ZoomBox | null = null;
+  private get zoomBox() {
+    return (this.zb ??= new ZoomBox(this.el.stage, {
+      ann: () => this.ann,
+      doc: () => (this.doc && !this.canvas ? this.view.doc : null),
+      startAnnotating: () => {
+        if (!this.ann.annotating) this.setAnnotating(true);
+        if (this.ann.toolName !== 'pen' && this.ann.toolName !== 'highlighter') this.ann.setTool('pen');
+      },
+    }));
+  }
+
+  async toggleZoomBox() {
+    if (!this.doc || this.canvas) return;
+    await this.zoomBox.set(!this.zoomBox.on);
+  }
+
   async insertGraph() {
     if (!this.doc) return;
     const cfg = await graphDialog();
@@ -1341,6 +1360,7 @@ export class App {
       { label: 'Save a copy…', hint: 'Ctrl+Shift+S', disabled: !has, action: () => void this.saveAs() },
       { label: 'Print…', icon: 'print', hint: 'Ctrl+P', disabled: !has, action: () => void this.print() },
       { separator: true },
+      { label: 'Zoom box', icon: 'zoombox', hint: 'Z', disabled: !has || !!this.canvas, action: () => void this.toggleZoomBox() },
       ...(this.canvas ? [
         { label: 'Background', icon: 'canvas', action: () => this.canvasBgMenu() },
       ] : [
@@ -1433,6 +1453,7 @@ export class App {
         ['Ctrl+E · Ctrl+Shift+G', 'Equation · graph'], ['Ctrl+Z · Ctrl+Y', 'Undo · redo'], ['Ctrl+C · X · V · D', 'Copy · cut · paste · duplicate'],
         ['Delete', 'Delete selection'], ['Ctrl+] · Ctrl+[', 'Bring forward · send backward'], ['Space + drag · middle button', 'Pan'],
         ['Shift while drawing shapes', 'Square, circle, 15° angles'], ['Esc', 'Back to reading'],
+        ['Z', 'Zoom box: write big, the ink lands small'],
       ]],
     ];
     const body = h('div', { class: 'keys-wrap' }, ...groups.map(([title, rows]) => h('section', {},
@@ -1601,6 +1622,7 @@ export class App {
       return;
     }
 
+    if (k === 'z' && !ctrl && !e.altKey && !e.shiftKey && !typing) return run(() => void this.toggleZoomBox());
     if (ctrl && !e.shiftKey && k === 'z') return run(() => void this.ann.undo());
     if (ctrl && (k === 'y' || (e.shiftKey && k === 'z'))) return run(() => void this.ann.redo());
 
