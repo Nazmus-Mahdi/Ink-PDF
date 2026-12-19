@@ -24,6 +24,7 @@ const TOOLS: { name: ToolName; icon: string; label: string; key: string }[] = [
   { name: 'eraser', icon: 'eraser', label: 'Eraser', key: 'E' },
   { name: 'shape', icon: 'shape', label: 'Shapes', key: 'S' },
   { name: 'text', icon: 'text', label: 'Text', key: 'T' },
+  { name: 'snip', icon: 'snip', label: 'Copy area as picture', key: 'C' },
 ];
 
 const SHAPES: { kind: ShapeKind; icon: string; label: string }[] = [
@@ -347,6 +348,14 @@ export class Rail {
           section('Line width', slider(0.5, 12, 0.5, s.size, v => { s.size = v; saveToolSettings(); }, v => v.toFixed(1) + ' pt')),
           switchRow('Fill shape', s.fill, v => { s.fill = v; saveToolSettings(); }),
           switchRow('Snap to corners', s.snap, v => { s.snap = v; saveToolSettings(); }),
+        );
+        break;
+      }
+      case 'snip': {
+        const s = toolSettings.snip;
+        el.append(
+          switchRow('Include my annotations', s.annotations, v => { s.annotations = v; saveToolSettings(); }),
+          h('div', { class: 'fly-note' }, 'Drag a box over the page. It goes to the clipboard as a sharp picture; paste it in Word, OneNote, an email or a chat.'),
         );
         break;
       }
