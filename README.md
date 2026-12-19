@@ -63,6 +63,7 @@ PDFs you open in Edge from the web are not affected.
 | Text | T | Click to place a text box |
 | Equation | Ctrl+E | LaTeX with live preview |
 | Graph | Ctrl+Shift+G | Plots functions with math.js |
+| Comment | N | Click the page to pin a sticky note and type a comment (Ctrl+Enter saves). Double-click a note to edit it, change its colour or delete it. Saved as standard PDF sticky notes, so Edge and Acrobat show them; listed in the Notes list |
 | Image | rail button, Ctrl+V, or drop | The button offers **From file…** or **Paste from clipboard**. Ctrl+V pastes a copied picture or screenshot, even while reading |
 
 Selected items show a small bar with Edit (equations and graphs), colour, duplicate, bring forward, send backward, lock and delete. Undo is Ctrl+Z and redo is Ctrl+Y.
