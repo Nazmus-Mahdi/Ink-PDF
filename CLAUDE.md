@@ -36,6 +36,7 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 - Page insert/delete (`App.changePages`) rewrites the base bytes with pdf-lib, remaps annotation page indexes, then reloads (reset → open). Undo is the toast; it is not in the annotation undo stack.
 - Infinite canvas files: `/InkPDFData` has a `canvas` field (`bg`, `view`). The page is regenerated on every save from the content bounds + 24 pt; transform user→scene is `[k,0,0,-k,left,bottom]` (k = UserUnit, >1 only past 14,000 pt). The screen background (CSS) and the PDF pattern both anchor cells at scene multiples of `CELL`.
 - Untitled documents have `doc.path === ''`; Save goes to Save As (main resolves a bare name into Documents). New PDF in a window that has a document opens a new window (`win:new` carries the spec; `app:initial` returns it as `newDoc`).
+- Merge/split (`pdf/combine.ts`): Add pages from PDF copies pages with `PDFObjectCopier` inside `changePages` (sync) and passes the source's editable data as `extra`; infinite-canvas sources are added with their annotations unmarked (plain annotations). Extract pages writes new files through `file:write-copy` (never the open file; per-page files never replace existing ones), and never changes the open document.
 - Quick tools (title bar, P/H/E) set `rail.quiet`, so the rail stays hidden; their flyout is anchored under the button (`from-top`).
 - Title bar is a 3-column grid; media queries drop the Annotate word (<1120px), fit/rotate (<960px), quick tools (<760px).
 

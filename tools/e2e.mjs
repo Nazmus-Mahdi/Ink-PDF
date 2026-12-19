@@ -476,6 +476,109 @@ await app.close();
   check('new PDF has 3 A4 pages and the drawing', d.getPageCount() === 3 && Math.round(s0.width) === 595 && Math.round(s0.height) === 842 && (d.getPage(0).node.Annots()?.size() ?? 0) === 1, `${d.getPageCount()} pages ${s0.width}x${s0.height}`);
 }
 
+// ---------------------------------------------------------------- merge and split
+{
+  // First words of each page, to see the page order: 'L' Letter, 'A' A4 landscape, 'R' rotated,
+  // 'C' cropped (mixed-pages.pdf), '1'..'5' (five-pages.pdf).
+  const firstWords = async f => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(f)), verbosity: 0 });
+    const d = await task.promise;
+    const out = [];
+    for (let i = 1; i <= d.numPages; i++) {
+      const s = (await (await d.getPage(i)).getTextContent()).items[0]?.str ?? '';
+      out.push(s.startsWith('Fixture page ') ? s.slice(13) : s[0]);
+    }
+    await task.destroy();
+    return out.join('');
+  };
+  const { createHash } = await import('node:crypto');
+  const sha = f => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+  const source = five; // saved in session 2: five pages with Ink PDF annotations
+  const srcHash = sha(source);
+  const srcCounts = await (async () => { const d = await PDFDocument.load(fs.readFileSync(source)); return d.getPages().map(p => p.node.Annots()?.size() ?? 0); })();
+  const target = path.join(work, 'merge.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'mixed-pages.pdf'), target);
+  const { app, win, errors } = await launch(target);
+  await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }); }, source);
+  const more = async label => {
+    await win.locator('.more, [aria-label="More options"]').first().click();
+    await win.locator('.menu .item', { hasText: label }).click();
+  };
+  await more('Add pages from PDF…');
+  await win.locator('dialog select[aria-label="Position"]').selectOption('end');
+  await win.screenshot({ path: path.join(out, '22-add-pages-dialog.png') });
+  await win.locator('dialog button:has-text("Add pages")').click();
+  await win.waitForFunction(() => window.__app.view.pageCount === 9, null, { timeout: 15000 });
+  await win.waitForTimeout(500);
+  const merged = await counts(win);
+  const want = Object.fromEntries(srcCounts.map((n, i) => [i + 4, n]).filter(([, n]) => n));
+  check('Add pages from PDF puts the pages at the end, with their annotations editable', JSON.stringify(merged) === JSON.stringify(want), `${JSON.stringify(merged)} vs ${JSON.stringify(want)}`);
+  await win.locator('#toast button:has-text("Undo")').click();
+  await win.waitForFunction(() => window.__app.view.pageCount === 4, null, { timeout: 10000 });
+  await win.waitForTimeout(300);
+  check('undo takes the added pages out again', Object.keys(await counts(win)).length === 0);
+  // Again, at the start this time; the open file's own annotations move down with their pages.
+  await win.keyboard.press('p');
+  const b1 = await pageBox(win, 1);
+  await stroke(win, [[b1.x + 100, b1.y + 300], [b1.x + 200, b1.y + 340]]);
+  await win.keyboard.press('Escape');
+  await more('Add pages from PDF…');
+  await win.locator('dialog select[aria-label="Position"]').selectOption('start');
+  await win.locator('dialog button:has-text("Add pages")').click();
+  await win.waitForFunction(() => window.__app.view.pageCount === 9, null, { timeout: 15000 });
+  await win.waitForTimeout(500);
+  const merged2 = await counts(win);
+  check('pages added at the start push the open file\'s pages and annotations down', merged2[5] === 1 && merged2[0] === srcCounts[0], JSON.stringify(merged2));
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  const savedOrder = await firstWords(target);
+  const savedAnnots = (await PDFDocument.load(fs.readFileSync(target))).getPages().map(p => p.node.Annots()?.size() ?? 0);
+  check('the merged file saves with all pages in order and the source file is untouched', savedOrder === '12345LARC' && savedAnnots.slice(0, 5).join() === srcCounts.join() && savedAnnots[5] === 1 && sha(source) === srcHash, `${savedOrder} annots=${savedAnnots.join()}`);
+
+  // Split: pages 1-2 into one new file.
+  const part = path.join(work, 'part.pdf');
+  await app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: f }); }, part);
+  const before = sha(target);
+  await more('Extract pages…');
+  await win.locator('dialog input[aria-label="Pages"]').fill('12');
+  await win.locator('dialog button:has-text("Extract")').click();
+  const bad = await win.locator('dialog .error').textContent();
+  await win.locator('dialog input[aria-label="Pages"]').fill('1-2, 6');
+  await win.screenshot({ path: path.join(out, '23-extract-dialog.png') });
+  await win.locator('dialog button:has-text("Extract")').click();
+  await win.waitForFunction(() => /saved to part\.pdf/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 15000 });
+  const partAnnots = (await PDFDocument.load(fs.readFileSync(part))).getPages().map(p => p.node.Annots()?.size() ?? 0);
+  check('Extract pages writes the chosen pages, with their annotations, to a new file', /from 1 to 9/.test(bad ?? '') && (await firstWords(part)) === '12L' && partAnnots.join() === [srcCounts[0], srcCounts[1], 1].join() && sha(target) === before, `${await firstWords(part)} annots=${partAnnots.join()} error="${bad}"`);
+  // Choosing the open file itself is refused.
+  await app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: f }); }, target);
+  await more('Extract pages…');
+  await win.locator('dialog button:has-text("Extract")').click();
+  await win.locator('dialog', { hasText: 'Pick another name' }).waitFor({ timeout: 5000 });
+  await win.locator('dialog button:has-text("OK")').click();
+  check('extracting over the open file is refused', sha(target) === before);
+  // One file per page, into a folder: a file already there is never replaced.
+  const dir = path.join(work, 'split');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'merge (page 7).pdf'), 'keep me');
+  await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }); }, dir);
+  await more('Extract pages…');
+  await win.locator('dialog input[aria-label="Pages"]').fill('6-8');
+  await win.locator('dialog select[aria-label="Output"]').selectOption('each');
+  await win.locator('dialog button:has-text("Extract")').click();
+  await win.waitForFunction(() => /3 files saved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 15000 });
+  const files = fs.readdirSync(dir).sort();
+  const pageOf = async f => (await firstWords(path.join(dir, f)));
+  check('one file per page, without replacing a file that is already there', files.join('|') === 'merge (page 6).pdf|merge (page 7) (2).pdf|merge (page 7).pdf|merge (page 8).pdf'
+    && fs.readFileSync(path.join(dir, 'merge (page 7).pdf'), 'utf8') === 'keep me' && (await pageOf('merge (page 6).pdf')) === 'L' && (await pageOf('merge (page 7) (2).pdf')) === 'A' && (await pageOf('merge (page 8).pdf')) === 'R', files.join(' | '));
+  check('no errors merging and splitting', errors.length === 0, errors.slice(0, 3).join(' | '));
+  await app.close();
+  // The extracted file opens in Ink PDF with its annotations editable.
+  const re = await launch(part);
+  check('extracted pages reopen with editable annotations', JSON.stringify(await counts(re.win)) === JSON.stringify(Object.fromEntries([[0, srcCounts[0]], [1, srcCounts[1]], [2, 1]].filter(([, n]) => n))), JSON.stringify(await counts(re.win)));
+  await re.app.close();
+}
+
 const canvasFile = path.join(work, 'canvas.pdf');
 ({ app, win, errors } = await launchBlank());
 await win.locator('.start button:has-text("New PDF")').click();

@@ -10,6 +10,12 @@ const api = {
   saveAsDialog: (suggested: string, title?: string) => ipcRenderer.invoke('file:save-as-dialog', suggested, title) as Promise<string | null>,
   write: (p: string, bytes: Uint8Array) => ipcRenderer.invoke('file:write', p, bytes),
   pickImage: () => ipcRenderer.invoke('file:pick-image'),
+  /** Asks for one or more PDFs to add (merge); returns their names and bytes. */
+  pickPdfs: (): Promise<{ path: string; name: string; bytes: Uint8Array }[]> => ipcRenderer.invoke('file:pick-pdfs'),
+  /** Asks for a folder (split into one file per page). */
+  pickFolder: (title: string): Promise<string | null> => ipcRenderer.invoke('file:pick-folder', title),
+  /** Writes a new file without opening it. With `unique`, an existing file is never replaced: " (2)" is added. */
+  writeCopy: (p: string, bytes: Uint8Array, unique = false): Promise<{ ok: boolean; path?: string; error?: string }> => ipcRenderer.invoke('file:write-copy', p, bytes, unique),
   recent: () => ipcRenderer.invoke('recent:list'),
   removeRecent: (p: string) => ipcRenderer.invoke('recent:remove', p),
   setDirty: (d: boolean) => ipcRenderer.send('win:set-dirty', d),
