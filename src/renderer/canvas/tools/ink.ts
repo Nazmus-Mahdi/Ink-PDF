@@ -9,6 +9,7 @@ import { isDark } from '../surface';
 import type { InkData } from '../props';
 import { toolSettings } from '../settings';
 import type { Tool } from '../tool';
+import { rulerHook } from '../rulerState';
 
 export function strokeOptions(d: Pick<InkData, 'size' | 'thinning' | 'simulate'>, last = true) {
   return {
@@ -96,6 +97,8 @@ export class InkTool implements Tool {
   private pts: number[][] = [];
   private simulate = true;
   private active = false;
+  /** Set when the stroke started next to the ruler: its edge in scene units. */
+  private ruled: { ax: number; ay: number; dx: number; dy: number } | null = null;
 
   constructor(readonly name: 'pen' | 'highlighter', private board: Board) {}
 
@@ -124,16 +127,30 @@ export class InkTool implements Tool {
     return { kind: 'ink', color: toolSettings.pen.color, opacity: 1, composite: 'source-over' };
   }
 
+  /** Moves a point onto the ruler's edge when the stroke follows the ruler. */
+  private onRuler(p: { x: number; y: number; pressure: number }): number[] {
+    const r = this.ruled;
+    if (!r) return [p.x, p.y, p.pressure];
+    const t = ((p.x - r.ax) * r.dx + (p.y - r.ay) * r.dy) / (r.dx * r.dx + r.dy * r.dy);
+    return [r.ax + t * r.dx, r.ay + t * r.dy, p.pressure];
+  }
+
   down(e: PointerEvent, p: { x: number; y: number; pressure: number }) {
     this.simulate = e.pointerType !== 'pen';
-    this.pts = [[p.x, p.y, p.pressure]];
+    const edge = rulerHook.near?.(e.clientX, e.clientY);
+    this.ruled = null;
+    if (edge && this.board.clientToScene) {
+      const a = this.board.clientToScene(edge.a.x, edge.a.y), b = this.board.clientToScene(edge.b.x, edge.b.y);
+      this.ruled = { ax: a.x, ay: a.y, dx: b.x - a.x, dy: b.y - a.y };
+    }
+    this.pts = [this.onRuler(p)];
     this.active = true;
     this.draw();
   }
 
   move(_e: PointerEvent, pts: { x: number; y: number; pressure: number }[]) {
     if (!this.active) return;
-    for (const p of pts) this.pts.push([p.x, p.y, p.pressure]);
+    for (const p of pts) this.pts.push(this.onRuler(p));
     this.draw();
   }
 

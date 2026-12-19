@@ -20,6 +20,7 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 
 - `src/main/main.ts` — window, `app://bundle/` protocol, file IO, recent files, print, single instance. `fileio.ts` — atomic save: temp file + rename, retried while Windows holds the file; never overwrites in place. `preload.ts` exposes `window.ink`.
 - `src/renderer/app.ts` — shell UI, menus, shortcuts, open/save flow.
+- Ruler (`ui/ruler.ts`): a screen overlay in the stage. While it shows, `canvas/rulerState.ts` holds a `near(clientX, clientY)` hook; `InkTool.down` asks it and, near the top edge, projects every point onto that edge (converted with `Surface.clientToScene`).
 - `src/renderer/pdf/viewer.ts` — wraps pdf.js `PDFViewer`. `pdfio.ts` — reads/writes our annotations with @cantoo/pdf-lib.
 - `src/renderer/canvas/` — one Fabric canvas per page (`layer.ts`), coordinator with undo (`annotations.ts`), tools in `tools/`. `canvasView.ts` is the infinite-canvas camera; in canvas mode `Annotations` drives a single layer (index 0) from it instead of pdf.js pages.
 - `src/renderer/canvas/textHighlight.ts` — highlight from selected text (pdf.js text layer → one box per line). `ui/textBar.ts` — the bar over selected text (reading mode only).
