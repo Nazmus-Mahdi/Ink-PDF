@@ -2,6 +2,7 @@
 // in reading order, plus a Markdown export. Highlights also show the text they cover.
 import { Rect } from 'fabric';
 import { HIGHLIGHT_COLORS, INK_COLORS } from './canvas/settings';
+import { stampName } from './canvas/stamps';
 
 /** A rectangle in scene units (PDF points at scale 1, y down). */
 export interface Box {
@@ -94,7 +95,7 @@ function labelOf(kind: string, o: any): string {
     case 'text': return 'Text box';
     case 'equation': return 'Equation';
     case 'graph': return 'Graph';
-    case 'image': return 'Image';
+    case 'image': return stampName(o) ? 'Stamp' : 'Image';
     case 'shape': {
       const t = String(o.type ?? '').toLowerCase();
       if (t === 'rect') return 'Rectangle';

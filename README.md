@@ -45,6 +45,7 @@ PDFs you open in Edge from the web are not affected.
 | Start annotating | A or the **Annotate** button (shows the tool rail), or hover the right edge |
 | Quick pen / highlighter / eraser | The three buttons in the top bar, or P / H / E. These draw without opening the side rail. Esc or the Annotate button stops drawing |
 | Tool options | Click the active tool again (the options drop down under a top-bar button), or right-click any tool |
+| Stamps | More → Stamp, or the rail's picture button → Stamp. Pick Approved, Not approved, Draft, Final, Confidential, For comment, or Reviewed / Received with today's date. **Make a stamp…** makes your own (text, colour, date); the last five are kept in the menu. A stamp is a picture: move and resize it like one. Saved as a PDF stamp with its standard name, so other readers list it as Approved, Draft and so on |
 | Save / save a copy | Ctrl+S / Ctrl+Shift+S |
 | Print | Ctrl+P |
 | Merge PDFs | More → Add pages from PDF…, pick one or more PDFs, then choose where the pages go (after this page, at the start or at the end). Their Ink PDF annotations stay editable. The files you pick are not changed. A toast offers Undo |
