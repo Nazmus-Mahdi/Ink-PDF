@@ -59,7 +59,9 @@ function addRecent(p: string) {
 // ---------------------------------------------------------------- windows
 
 interface WinInfo {
-  file: string | null;
+  /** Files open in this window's tabs. */
+  files: string[];
+  /** True when any tab has unsaved changes. */
   dirty: boolean;
   forceClose: boolean;
   pendingOpen: string | null;
@@ -67,6 +69,8 @@ interface WinInfo {
   pendingNew: unknown;
 }
 const wins = new Map<number, WinInfo>();
+/** The window that had focus last: files opened from Explorer go there as a new tab. */
+let lastFocused: number | null = null;
 
 function themeColors() {
   const dark = nativeTheme.shouldUseDarkColors;
@@ -110,7 +114,7 @@ function createWindow(file: string | null, newDoc: unknown = null): BrowserWindo
       spellcheck: false,
     },
   });
-  const info: WinInfo = { file: null, dirty: false, forceClose: false, pendingOpen: file, pendingNew: newDoc };
+  const info: WinInfo = { files: [], dirty: false, forceClose: false, pendingOpen: file, pendingNew: newDoc };
   wins.set(win.webContents.id, info);
   if (b.maximized && offset === 0) win.maximize();
 
@@ -129,29 +133,20 @@ function createWindow(file: string | null, newDoc: unknown = null): BrowserWindo
   });
 
   win.once('ready-to-show', () => win.show());
+  const wcId = win.webContents.id;
+  win.on('focus', () => (lastFocused = wcId));
   win.on('close', e => {
     const i = wins.get(win.webContents.id);
     rememberBounds(win);
     if (!i || i.forceClose || !i.dirty) return;
+    // The window asks about each tab with unsaved changes, then calls win:close-now.
     e.preventDefault();
-    const choice = dialog.showMessageBoxSync(win, {
-      type: 'warning',
-      title: 'Ink PDF',
-      message: `Save changes to ${path.basename(i.file ?? 'this document')}?`,
-      detail: 'Your annotations will be lost if you don’t save them.',
-      buttons: ['Save', 'Don’t save', 'Cancel'],
-      defaultId: 0,
-      cancelId: 2,
-      noLink: true,
-    });
-    if (choice === 0) win.webContents.send('app:save-and-close');
-    else if (choice === 1) {
-      i.forceClose = true;
-      win.close();
-    }
+    win.webContents.send('app:close-request');
   });
-  const wcId = win.webContents.id;
-  win.on('closed', () => wins.delete(wcId));
+  win.on('closed', () => {
+    wins.delete(wcId);
+    if (lastFocused === wcId) lastFocused = null;
+  });
 
   win.loadURL(`${SCHEME}://bundle/index.html`);
   return win;
@@ -172,26 +167,28 @@ function winOf(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
   return BrowserWindow.fromWebContents(e.sender)!;
 }
 
-/** Opens a file: in an empty window if there is one, otherwise in a new window. */
+/**
+ * Opens a file. A file that is already open is shown in its window; otherwise it opens as a new tab
+ * in the window used last, or in a new window when there is none.
+ */
 function openPath(p: string) {
   const abs = path.resolve(p);
+  const show = (w: BrowserWindow) => {
+    w.webContents.send('app:open-file', abs);
+    if (w.isMinimized()) w.restore();
+    w.focus();
+  };
   for (const w of BrowserWindow.getAllWindows()) {
     const i = wins.get(w.webContents.id);
-    if (i?.file && i.file.toLowerCase() === abs.toLowerCase()) {
-      if (w.isMinimized()) w.restore();
-      w.focus();
-      return;
-    }
+    if (i?.files.some(f => f.toLowerCase() === abs.toLowerCase())) return show(w); // switches to its tab
   }
-  const empty = BrowserWindow.getAllWindows().find(w => {
+  const ready = BrowserWindow.getAllWindows().filter(w => {
     const i = wins.get(w.webContents.id);
-    return i && !i.file && !i.pendingOpen;
+    return i && !i.pendingOpen && !w.webContents.isLoading();
   });
-  if (empty) {
-    empty.webContents.send('app:open-file', abs);
-    if (empty.isMinimized()) empty.restore();
-    empty.focus();
-  } else createWindow(abs);
+  const target = ready.find(w => w.webContents.id === lastFocused) ?? ready[0];
+  if (target) show(target);
+  else createWindow(abs);
 }
 
 function pdfArg(argv: string[]): string | null {
@@ -242,25 +239,20 @@ function wireIpc() {
       properties: ['openFile', 'multiSelections'],
     });
     if (r.canceled || !r.filePaths.length) return null;
-    // The first file opens in this window, the rest in new windows.
-    for (const extra of r.filePaths.slice(1)) createWindow(extra);
-    return r.filePaths[0];
+    // Every picked file opens in its own tab.
+    return r.filePaths;
   });
 
   ipcMain.handle('file:read', async (_e, p: string) => {
     const bytes = await fsp.readFile(p);
     const st = await fsp.stat(p);
-    // The window and the Recent list learn the file only once it has opened ('file:opened').
+    // Recent learns the file only once it has opened ('file:opened'); the window's tab list comes from 'win:set-files'.
     return { path: p, name: path.basename(p), dir: path.dirname(p), size: st.size, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
   });
 
   ipcMain.handle('file:open-in-new-window', (_e, p: string) => openPath(p));
 
-  ipcMain.on('file:opened', (e, p: string) => {
-    const i = infoOf(e);
-    if (i) i.file = p;
-    addRecent(p);
-  });
+  ipcMain.on('file:opened', (_e, p: string) => addRecent(p));
 
   ipcMain.handle('file:save', async (_e, p: string, bytes: Uint8Array) => {
     try {
@@ -285,8 +277,6 @@ function wireIpc() {
   ipcMain.handle('file:write', async (e, p: string, bytes: Uint8Array) => {
     try {
       await writeAtomic(p, bytes);
-      const i = infoOf(e);
-      if (i) i.file = p;
       addRecent(p);
       return { ok: true };
     } catch (err: any) {
@@ -390,6 +380,11 @@ function wireIpc() {
   });
 
   ipcMain.on('win:set-title', (e, title: string) => winOf(e)?.setTitle(title));
+
+  ipcMain.on('win:set-files', (e, files: string[]) => {
+    const i = infoOf(e);
+    if (i && Array.isArray(files)) i.files = files.filter(f => typeof f === 'string');
+  });
 
   ipcMain.on('win:close-now', e => {
     const i = infoOf(e);

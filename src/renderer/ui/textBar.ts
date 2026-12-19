@@ -8,25 +8,30 @@ export class TextBar {
   private queued = false;
   private dragging = false;
 
-  constructor(private stage: HTMLElement, private container: HTMLElement, private enabled: () => boolean, private onHighlight: (color: string) => void) {
+  /** `container` gives the scrolling area of the document shown now (the active tab). */
+  constructor(private stage: HTMLElement, private getContainer: () => HTMLElement, private enabled: () => boolean, private onHighlight: (color: string) => void) {
     this.el = h('div', { class: 'textbar', role: 'toolbar', 'aria-label': 'Selected text' });
     this.el.hidden = true;
     stage.append(this.el);
     // Clicking the bar must not clear the text selection.
     this.el.addEventListener('mousedown', e => e.preventDefault());
     document.addEventListener('selectionchange', () => this.queue());
-    container.addEventListener('scroll', () => this.queue(), { passive: true });
     window.addEventListener('resize', () => this.queue());
+    window.addEventListener('pointerup', () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      this.queue();
+    });
+  }
+
+  /** Follows a document's scrolling area (call once for each tab). */
+  watch(container: HTMLElement) {
+    container.addEventListener('scroll', () => this.queue(), { passive: true });
     // While the button is held the user is still selecting: show the bar on release.
     container.addEventListener('pointerdown', e => {
       if (e.button !== 0) return;
       this.dragging = true;
       this.hide();
-    });
-    window.addEventListener('pointerup', () => {
-      if (!this.dragging) return;
-      this.dragging = false;
-      this.queue();
     });
   }
 
@@ -48,7 +53,7 @@ export class TextBar {
     const sel = window.getSelection();
     if (this.dragging || !this.enabled() || !sel || sel.isCollapsed) return this.hide();
     const rects = [...selectedTextRects(sel).values()].flat();
-    const view = this.container.getBoundingClientRect();
+    const view = this.getContainer().getBoundingClientRect();
     const seen = rects.filter(r => r.bottom > view.top && r.top < view.bottom);
     if (!seen.length) return this.hide();
     if (this.el.hidden) this.render();

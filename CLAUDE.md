@@ -24,11 +24,12 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 - `src/renderer/canvas/` — one Fabric canvas per page (`layer.ts`), coordinator with undo (`annotations.ts`), tools in `tools/`. `canvasView.ts` is the infinite-canvas camera; in canvas mode `Annotations` drives a single layer (index 0) from it instead of pdf.js pages.
 - `src/renderer/canvas/textHighlight.ts` — highlight from selected text (pdf.js text layer → one box per line). `ui/textBar.ts` — the bar over selected text (reading mode only).
 - `src/renderer/pdf/templates.ts` — page backgrounds as PDF content (grid and dots are tiling patterns), new documents, insert page. `ui/pageDialogs.ts` — New PDF and Insert page dialogs.
-- `src/renderer/ui/` — rail and flyouts (`rail.ts`), sidebar, dialogs.
+- `src/renderer/ui/` — rail and flyouts (`rail.ts`), tab strip (`tabbar.ts`), sidebar, dialogs.
 - `src/renderer/styles.css` — all styling, light/dark via variables.
 
 ## Invariants (break these and saved files go wrong)
 
+- Tabs: each tab (`DocTab` in `app.ts`) has its own pane (`.tab-pane`: scroll area, canvas host, rail), `DocViewer`, `Annotations`, `Sidebar` and undo history. Only the active pane is shown; `App.doc/view/ann/rail/canvas` are getters for the active tab and `el.container` is swapped on switch. Viewer/annotation events of a hidden tab must not touch the title bar (check `tab === this.tab`). Main keeps each window's open files (`win:set-files`) and asks the window to close (`app:close-request`), which asks about every edited tab.
 - Scene units are PDF points in `page.getViewport({scale:1})` space. Layer transform = `viewport.transform × invert(base)`; this covers zoom, /Rotate and crop box.
 - Saved annotations carry `/InkPDF true`; editable source JSON is in catalog `/InkPDFData`. On open, `readInk` strips both and restores objects as editable. Saving again must not duplicate (tested).
 - Saves use `useObjectStreams:false` so `/InkPDFData` stays byte-searchable.
@@ -44,7 +45,7 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 - Page insert/delete (`App.changePages`) rewrites the base bytes with pdf-lib, remaps annotation page indexes, then reloads (reset → open). Undo is the toast; it is not in the annotation undo stack.
 - Text highlights are Fabric paths of kind `texthl` (one closed rectangle per line, fixed in place: select, recolour, delete only). Saved as `/Highlight` with `/QuadPoints` per box in the order top-left, top-right, bottom-left, bottom-right as seen on the page, plus a Multiply appearance.
 - Infinite canvas files: `/InkPDFData` has a `canvas` field (`bg`, `view`). The page is regenerated on every save from the content bounds + 24 pt; transform user→scene is `[k,0,0,-k,left,bottom]` (k = UserUnit, >1 only past 14,000 pt). The screen background (CSS) and the PDF pattern both anchor cells at scene multiples of `CELL`.
-- Untitled documents have `doc.path === ''`; Save goes to Save As (main resolves a bare name into Documents). New PDF in a window that has a document opens a new window (`win:new` carries the spec; `app:initial` returns it as `newDoc`).
+- Untitled documents have `doc.path === ''`; Save goes to Save As (main resolves a bare name into Documents). New PDF and Open in a window that has a document open a new tab (`win:new` with a spec still starts a window with a new document; `app:initial` returns it as `newDoc`).
 - Merge/split (`pdf/combine.ts`): Add pages from PDF copies pages with `PDFObjectCopier` inside `changePages` (sync) and passes the source's editable data as `extra`; infinite-canvas sources are added with their annotations unmarked (plain annotations). Extract pages writes new files through `file:write-copy` (never the open file; per-page files never replace existing ones), and never changes the open document.
 - Quick tools (title bar, P/H/E) set `rail.quiet`, so the rail stays hidden; their flyout is anchored under the button (`from-top`).
 - Title bar is a 3-column grid; media queries drop the Annotate word (<1120px), fit/rotate (<960px), quick tools (<760px).

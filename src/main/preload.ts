@@ -3,7 +3,8 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 const api = {
   initial: () => ipcRenderer.invoke('app:initial'),
-  openDialog: () => ipcRenderer.invoke('file:open-dialog') as Promise<string | null>,
+  /** Every picked file, or null when cancelled. */
+  openDialog: () => ipcRenderer.invoke('file:open-dialog') as Promise<string[] | null>,
   readFile: (p: string) => ipcRenderer.invoke('file:read', p),
   openInNewWindow: (p: string) => ipcRenderer.invoke('file:open-in-new-window', p),
   /** Tells the main process the file opened, so it joins Recent and this window owns it. */
@@ -22,6 +23,8 @@ const api = {
   removeRecent: (p: string) => ipcRenderer.invoke('recent:remove', p),
   setDirty: (d: boolean) => ipcRenderer.send('win:set-dirty', d),
   setTitle: (t: string) => ipcRenderer.send('win:set-title', t),
+  /** The files open in this window's tabs. */
+  setFiles: (files: string[]) => ipcRenderer.send('win:set-files', files),
   toggleFullScreen: (): Promise<boolean> => ipcRenderer.invoke('win:toggle-fullscreen'),
   clipboardImage: (): Promise<{ bytes: Uint8Array; type: string } | null> => ipcRenderer.invoke('clipboard:image'),
   clipboardHasImage: (): Promise<boolean> => ipcRenderer.invoke('clipboard:has-image'),
@@ -38,7 +41,7 @@ const api = {
   printJob: () => ipcRenderer.invoke('print:job'),
   printReady: (err?: string) => ipcRenderer.send('print:ready', err),
   pathForFile: (f: File) => webUtils.getPathForFile(f),
-  on: (channel: 'app:open-file' | 'app:save-and-close' | 'app:theme', fn: (...args: any[]) => void) => {
+  on: (channel: 'app:open-file' | 'app:close-request' | 'app:theme', fn: (...args: any[]) => void) => {
     const h = (_e: unknown, ...args: any[]) => fn(...args);
     ipcRenderer.on(channel, h);
     return () => ipcRenderer.removeListener(channel, h);
