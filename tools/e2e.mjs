@@ -584,6 +584,19 @@ await app.close();
   check('backup of an old file survives the clean-up of old backups', !!mine && fresh && list.length === 60, `${list.length} backups, new one ${mine ?? 'missing'}`);
 }
 
+// ---------------------------------------------------------------- a file that fails to open stays out of Recent
+{
+  const broken = path.join(work, 'not-really.pdf');
+  fs.writeFileSync(broken, 'This is a text file with a .pdf name.');
+  ({ app, win, errors } = await launchBlank(broken));
+  await win.locator('dialog', { hasText: 'Can’t open this file' }).waitFor({ timeout: 10000 });
+  await win.locator('dialog button:has-text("OK")').click();
+  const recent = await win.evaluate(() => window.ink.recent());
+  await app.close();
+  const names = recent.map(r => r.name);
+  check('a file that fails to open is not added to Recent', !names.includes('not-really.pdf') && names.length > 0, names.join(', '));
+}
+
 // ---------------------------------------------------------------- other readers: Microsoft Edge
 // Screenshots only (no checks): skipped where Edge is not installed, e.g. on Linux.
 const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] }).catch(() => null);

@@ -288,6 +288,7 @@ export class App {
         }
       }
       this.doc = { path: file.path, name: file.name, base: ink.base, password, hadInk: ink.found > 0 || Object.keys(ink.pages).length > 0 };
+      api.opened(file.path);
       if (ink.canvas) await this.enterCanvas(ink.pages[0] ?? [], ink.canvas);
       this.showDoc();
     } catch (err: any) {
@@ -928,6 +929,8 @@ export class App {
   private wireWindow() {
     api.on('app:open-file', (p: string) => void this.openOrNewWindow(p));
     api.on('app:save-and-close', async () => {
+      // A save or page change may still be running: wait for it, then save.
+      for (let t = 0; this.busy && t < 600; t++) await new Promise(r => setTimeout(r, 100));
       if (await this.save()) api.closeNow();
     });
     api.on('app:theme', (t: string) => localStorage.setItem('ink.theme', t));

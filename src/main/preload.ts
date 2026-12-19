@@ -6,6 +6,8 @@ const api = {
   openDialog: () => ipcRenderer.invoke('file:open-dialog') as Promise<string | null>,
   readFile: (p: string) => ipcRenderer.invoke('file:read', p),
   openInNewWindow: (p: string) => ipcRenderer.invoke('file:open-in-new-window', p),
+  /** Tells the main process the file opened, so it joins Recent and this window owns it. */
+  opened: (p: string) => ipcRenderer.send('file:opened', p),
   save: (p: string, bytes: Uint8Array) => ipcRenderer.invoke('file:save', p, bytes),
   saveAsDialog: (suggested: string, title?: string) => ipcRenderer.invoke('file:save-as-dialog', suggested, title) as Promise<string | null>,
   write: (p: string, bytes: Uint8Array) => ipcRenderer.invoke('file:write', p, bytes),

@@ -247,16 +247,20 @@ function wireIpc() {
     return r.filePaths[0];
   });
 
-  ipcMain.handle('file:read', async (e, p: string) => {
+  ipcMain.handle('file:read', async (_e, p: string) => {
     const bytes = await fsp.readFile(p);
     const st = await fsp.stat(p);
-    const i = infoOf(e);
-    if (i) i.file = p;
-    addRecent(p);
+    // The window and the Recent list learn the file only once it has opened ('file:opened').
     return { path: p, name: path.basename(p), dir: path.dirname(p), size: st.size, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
   });
 
   ipcMain.handle('file:open-in-new-window', (_e, p: string) => openPath(p));
+
+  ipcMain.on('file:opened', (e, p: string) => {
+    const i = infoOf(e);
+    if (i) i.file = p;
+    addRecent(p);
+  });
 
   ipcMain.handle('file:save', async (_e, p: string, bytes: Uint8Array) => {
     try {
@@ -386,24 +390,34 @@ ipcMain.handle('theme:set', (e, t: 'system' | 'light' | 'dark') => {
       parent: owner,
       webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
     });
-    printJobs.set(pw.webContents.id, bytes);
-    await pw.loadURL(`${SCHEME}://bundle/print.html`);
+    const pwId = pw.webContents.id;
+    printJobs.set(pwId, bytes);
     return new Promise<{ ok: boolean; error?: string }>(resolve => {
+      let done = false;
+      const finish = (r: { ok: boolean; error?: string }) => {
+        if (done) return;
+        done = true;
+        ipcMain.removeListener('print:ready', onReady);
+        printJobs.delete(pwId);
+        if (!pw.isDestroyed()) pw.destroy();
+        resolve(r);
+      };
+      // If the print page cannot load or crashes, say so instead of waiting for ever.
+      pw.webContents.once('render-process-gone', (_ev, d) => finish({ ok: false, error: `The print page stopped (${d.reason}).` }));
+      pw.webContents.once('did-fail-load', (_ev, _code, desc) => finish({ ok: false, error: desc || 'The print page did not load.' }));
       const onReady = (ev: Electron.IpcMainEvent, err?: string) => {
-        if (ev.sender.id !== pw.webContents.id) return;
+        if (ev.sender.id !== pwId || done) return;
         ipcMain.removeListener('print:ready', onReady);
         if (err) {
-          pw.destroy();
-          resolve({ ok: false, error: err });
+          finish({ ok: false, error: err });
           return;
         }
         pw.webContents.print({ silent: false, printBackground: true, header: title }, (ok, reason) => {
-          printJobs.delete(pw.webContents.id);
-          pw.destroy();
-          resolve(ok || reason === 'Print job canceled' || reason === 'cancelled' ? { ok: true } : { ok: false, error: reason });
+          finish(ok || reason === 'Print job canceled' || reason === 'cancelled' ? { ok: true } : { ok: false, error: reason });
         });
       };
       ipcMain.on('print:ready', onReady);
+      pw.loadURL(`${SCHEME}://bundle/print.html`).catch(err => finish({ ok: false, error: String(err?.message ?? err) }));
     });
   });
   ipcMain.handle('print:job', e => printJobs.get(e.sender.id) ?? null);
