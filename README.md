@@ -5,7 +5,7 @@ A clean PDF reader for Windows with annotation tools that stay out of the way un
 - Reading looks like Edge: one slim title bar, pages, find, zoom, rotate, thumbnails and contents.
 - Annotation tools sit in a floating rail on the right edge. It is hidden while you read. Move the pointer to the right edge to show it, or press **A** or click **Annotate**.
 - Pen, highlighter and eraser also sit in the top bar, next to **Annotate**, for one-click access.
-- **Ctrl+S** saves into the same PDF. The first save of each file in a session keeps a backup of the original.
+- **Ctrl+S** saves into the same PDF. The saved file is the only version: no backup copies are kept.
 - Annotations are saved as standard PDF annotations, so Edge, Acrobat and other readers show them. Ink PDF can still edit them later.
 
 ## 1. Install
@@ -78,8 +78,8 @@ Touch: one finger scrolls, pen and mouse draw. Space or the middle mouse button 
 
 ## 3. How saving works
 
-1. Ctrl+S writes to a temporary file, then replaces the original in one step.
-2. Before the first save of a file in each session, the original is copied to the Backups folder (More menu → **Backups**). The newest 60 backups are kept.
+1. Ctrl+S writes to a temporary file, then replaces the original in one step. A crash or full disk can't leave a half-written PDF.
+2. No backups or older versions are kept: the last save is the file.
 3. If the file is open in another program and locked, Ink PDF says so and offers **Save a copy**.
 4. Closing with unsaved changes asks Save / Don't save / Cancel.
 

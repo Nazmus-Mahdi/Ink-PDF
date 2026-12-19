@@ -1,7 +1,6 @@
 import {
   createElement,
   type IconNode,
-  Archive,
   ArrowDownToLine,
   ArrowRight,
   ArrowUpToLine,
@@ -76,7 +75,6 @@ const ICONS: Record<string, IconNode> = {
   pageAdd: FilePlus,
   pageRemove: FileMinus,
   canvas: InfinityIcon,
-  archive: Archive,
   back: ArrowDownToLine,
   arrow: ArrowRight,
   front: ArrowUpToLine,

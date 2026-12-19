@@ -18,7 +18,7 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 
 ## Layout
 
-- `src/main/main.ts` — window, `app://bundle/` protocol, file IO (one backup per file per session), recent files, print, single instance. `fileio.ts` — atomic save: temp file + rename, retried while Windows holds the file; never overwrites in place. `preload.ts` exposes `window.ink`.
+- `src/main/main.ts` — window, `app://bundle/` protocol, file IO, recent files, print, single instance. `fileio.ts` — atomic save: temp file + rename, retried while Windows holds the file; never overwrites in place. `preload.ts` exposes `window.ink`.
 - `src/renderer/app.ts` — shell UI, menus, shortcuts, open/save flow.
 - `src/renderer/pdf/viewer.ts` — wraps pdf.js `PDFViewer`. `pdfio.ts` — reads/writes our annotations with @cantoo/pdf-lib.
 - `src/renderer/canvas/` — one Fabric canvas per page (`layer.ts`), coordinator with undo (`annotations.ts`), tools in `tools/`. `canvasView.ts` is the infinite-canvas camera; in canvas mode `Annotations` drives a single layer (index 0) from it instead of pdf.js pages.
@@ -28,6 +28,8 @@ On Linux, run the e2e test as `xvfb-run -a npm test` (Edge screenshots are skipp
 - `src/renderer/styles.css` — all styling, light/dark via variables.
 
 ## Invariants (break these and saved files go wrong)
+
+- No backups or version copies: the owner wants the last save to be the only version. Don't add them back.
 
 - Tabs: each tab (`DocTab` in `app.ts`) has its own pane (`.tab-pane`: scroll area, canvas host, rail), `DocViewer`, `Annotations`, `Sidebar` and undo history. Only the active pane is shown; `App.doc/view/ann/rail/canvas` are getters for the active tab and `el.container` is swapped on switch. Viewer/annotation events of a hidden tab must not touch the title bar (check `tab === this.tab`). Main keeps each window's open files (`win:set-files`) and asks the window to close (`app:close-request`), which asks about every edited tab.
 - Scene units are PDF points in `page.getViewport({scale:1})` space. Layer transform = `viewport.transform × invert(base)`; this covers zoom, /Rotate and crop box.

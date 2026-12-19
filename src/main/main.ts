@@ -23,7 +23,6 @@ if (process.env.INK_PDF_USER_DATA) app.setPath('userData', process.env.INK_PDF_U
 
 const userData = () => app.getPath('userData');
 const statePath = () => path.join(userData(), 'state.json');
-const backupsDir = () => path.join(userData(), 'Backups');
 
 interface State {
   recent: { path: string; opened: number }[];
@@ -198,26 +197,6 @@ function pdfArg(argv: string[]): string | null {
 
 // ---------------------------------------------------------------- file helpers
 
-/** Copies the file to the backups folder once per window session, before the first save. */
-const backedUp = new Set<string>();
-async function backupOnce(file: string) {
-  const key = file.toLowerCase();
-  if (backedUp.has(key) || !fs.existsSync(file)) return;
-  await fsp.mkdir(backupsDir(), { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
-  const dest = path.join(backupsDir(), `${path.parse(file).name} (before ${stamp}).pdf`);
-  await fsp.copyFile(file, dest);
-  // Windows copies keep the original's modified date, and the clean-up below keeps the newest
-  // backups by that date. Without this, a backup of an older file could be deleted at once.
-  const now = new Date();
-  await fsp.utimes(dest, now, now);
-  backedUp.add(key);
-  // Keep the 60 newest backups.
-  const files = (await fsp.readdir(backupsDir())).map(f => path.join(backupsDir(), f));
-  const stats = await Promise.all(files.map(async f => ({ f, t: (await fsp.stat(f)).mtimeMs })));
-  for (const { f } of stats.sort((a, b) => b.t - a.t).slice(60)) await fsp.rm(f, { force: true });
-}
-
 // ---------------------------------------------------------------- IPC
 
 function wireIpc() {
@@ -256,7 +235,6 @@ function wireIpc() {
 
   ipcMain.handle('file:save', async (_e, p: string, bytes: Uint8Array) => {
     try {
-      await backupOnce(p);
       await writeAtomic(p, bytes);
       return { ok: true };
     } catch (err: any) {
@@ -431,10 +409,6 @@ ipcMain.handle('theme:set', (e, t: 'system' | 'light' | 'dark') => {
   });
 
   ipcMain.handle('shell:show-in-folder', (_e, p: string) => shell.showItemInFolder(p));
-  ipcMain.handle('shell:open-backups', async () => {
-    await fsp.mkdir(backupsDir(), { recursive: true });
-    await shell.openPath(backupsDir());
-  });
 
   ipcMain.handle('print:pdf', async (e, bytes: Uint8Array, title: string) => {
     const owner = winOf(e);

@@ -1359,7 +1359,6 @@ export class App {
       { label: 'Theme', icon: 'theme', action: () => this.themeMenu() },
       { label: 'Page colour', icon: 'file', action: () => this.pageColorMenu() },
       { label: 'Keyboard shortcuts', icon: 'keyboard', hint: 'F1', action: () => this.showShortcuts() },
-      { label: 'Backups of saved files', icon: 'archive', action: () => void api.openBackups() },
       { label: 'About Ink PDF', icon: 'info', action: () => this.about() },
     ];
     showMenu(this.el.more, items);
@@ -1413,7 +1412,7 @@ export class App {
       title: 'About Ink PDF',
       body: h('div', { class: 'stack' },
         h('p', { class: 'msg' }, 'Ink PDF 1.0 — a clean PDF reader with annotation tools that stay out of the way.'),
-        h('p', { class: 'msg muted' }, 'Annotations are saved into the PDF as standard annotations, so other PDF readers show them too. Before a file is overwritten for the first time in a session, a copy is kept in the backups folder.'),
+        h('p', { class: 'msg muted' }, 'Annotations are saved into the PDF as standard annotations, so other PDF readers show them too.  Saving replaces the file: no older versions are kept.'),
       ),
       actions: [{ id: 'ok', label: 'Close', primary: true }],
     });

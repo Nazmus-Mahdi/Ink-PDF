@@ -36,7 +36,6 @@ const api = {
   showInFolder: (p: string) => ipcRenderer.invoke('shell:show-in-folder', p),
   /** Asks where to save, then writes the text there (the notes export). */
   exportText: (suggested: string, text: string): Promise<{ ok: boolean; path?: string; error?: string }> => ipcRenderer.invoke('file:export-text', suggested, text),
-  openBackups: () => ipcRenderer.invoke('shell:open-backups'),
   print: (bytes: Uint8Array, title: string) => ipcRenderer.invoke('print:pdf', bytes, title),
   printJob: () => ipcRenderer.invoke('print:job'),
   printReady: (err?: string) => ipcRenderer.send('print:ready', err),

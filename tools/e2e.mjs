@@ -405,8 +405,8 @@ await win.keyboard.press('Control+s');
 await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
 const sizeAfter = fs.statSync(five).size;
 check('Ctrl+S writes into the same file', sizeAfter !== sizeBefore, `${sizeBefore} → ${sizeAfter} bytes`);
-const backups = fs.existsSync(path.join(userData, 'Backups')) ? fs.readdirSync(path.join(userData, 'Backups')) : [];
-check('a backup of the original is kept', backups.length === 1 && fs.statSync(path.join(userData, 'Backups', backups[0])).size === sizeBefore, backups.join(', '));
+const extraFiles = fs.readdirSync(path.dirname(five)).filter(f => /\.tmp$|\(before /i.test(f));
+check('saving keeps no older versions or temporary files', !fs.existsSync(path.join(userData, 'Backups')) && extraFiles.length === 0, extraFiles.join(', '));
 check('no errors in session 1', errors.length === 0, errors.slice(0, 3).join(' | '));
 await win.emulateMedia({ colorScheme: 'dark' });
 await win.waitForTimeout(300);
@@ -1266,28 +1266,6 @@ const cvBack = await win.evaluate(() => ({ n: window.__app.ann.snapshot().get(0)
 check('reopening the saved canvas restores it as an editable canvas', cvBack.n === 2 && cvBack.bg === "grid" && Math.abs(cvBack.b.x - bounds.x) < 0.5 && Math.abs(cvBack.b.w - bounds.w) < 0.5, JSON.stringify(cvBack));
 await win.screenshot({ path: path.join(out, '15-canvas-reopened.png') });
 await app.close();
-
-// ---------------------------------------------------------------- backups of older files survive the clean-up
-{
-  const dir = path.join(userData, 'Backups');
-  fs.mkdirSync(dir, { recursive: true });
-  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(dir, `filler-${i}.pdf`), 'x');
-  const old = path.join(work, 'old-report.pdf');
-  fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), old);
-  const longAgo = new Date('2020-01-01T00:00:00Z');
-  fs.utimesSync(old, longAgo, longAgo);
-  ({ app, win, errors } = await launch(old));
-  await win.keyboard.press('p');
-  const ob = await pageBox(win, 1);
-  await stroke(win, [[ob.x + 100, ob.y + 100], [ob.x + 200, ob.y + 140]]);
-  await win.keyboard.press('Control+s');
-  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
-  await app.close();
-  const list = fs.readdirSync(dir);
-  const mine = list.find(f => f.startsWith('old-report (before'));
-  const fresh = mine && Date.now() - fs.statSync(path.join(dir, mine)).mtimeMs < 10 * 60 * 1000;
-  check('backup of an old file survives the clean-up of old backups', !!mine && fresh && list.length === 60, `${list.length} backups, new one ${mine ?? 'missing'}`);
-}
 
 // ---------------------------------------------------------------- a file that fails to open stays out of Recent
 {
