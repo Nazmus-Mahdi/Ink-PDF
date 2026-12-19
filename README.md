@@ -36,6 +36,7 @@ PDFs you open in Edge from the web are not affected.
 | Highlight text | Select text with the mouse. A small bar appears: click **Highlight**, or one of its colours. Or press **H** while the text is selected. It is saved as a normal PDF highlight, so Edge, Acrobat and other readers show it |
 | Zoom | Ctrl+wheel, Ctrl+= / Ctrl+-, Ctrl+0 to reset, or the zoom menu |
 | Fit page / fit width | The ↕ / ↔ button (it shows what it will do next) |
+| Hide my annotations | More → Hide my annotations shows the PDF as it was, without your ink, highlights and boxes, on screen only. Picking a tool, adding anything, or More → Show my annotations brings them back. Saving and printing are not changed |
 | Rotate the page | The rotate button, or the More menu |
 | Full screen | F11, or More → Full screen |
 | Dark pages | More → Page colour → **Dark pages** shows white paper as dark grey and black text as light, on screen only. Colours keep their hue. **Dark with a dark theme** does this only while the app theme is dark. Saved files and printing are not changed |
