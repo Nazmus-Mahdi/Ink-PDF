@@ -17,6 +17,7 @@ import { pdfjsLib } from './pdf/pdfjs';
 import { DocViewer } from './pdf/viewer';
 import { clear, h, icon } from './ui/dom';
 import { equationDialog, graphDialog } from './ui/mathDialogs';
+import { collectNotes, notesToMarkdown, type Note, type PageText } from './notes';
 import { closeMenu, showDialog, showMenu, toast, type MenuItem } from './ui/overlay';
 import { Rail } from './ui/rail';
 import { Sidebar } from './ui/sidebar';
@@ -100,6 +101,9 @@ export class App {
     this.wireViewer();
     this.wireAnnotations();
     this.wireWindow();
+    this.sidebar.notesSource = () => this.notes();
+    this.sidebar.onJumpToNote = n => void this.jumpToNote(n);
+    this.sidebar.onExportNotes = () => void this.exportNotes();
     const init = await api.initial();
     this.root.classList.toggle('dev', !!init.dev);
     if (init.file) await this.openPath(init.file);
@@ -645,6 +649,86 @@ export class App {
     if (!on) this.el.container.focus();
   }
 
+  // ================================================================== notes list
+
+  /** All annotations of the document, in page and reading order. */
+  async notes(): Promise<Note[]> {
+    const doc = this.view.doc;
+    if (!doc || this.canvas) return [];
+    const texts = new Map<number, Promise<PageText | null>>();
+    const pageText = (i: number) => {
+      let p = texts.get(i);
+      if (!p) {
+        p = (async () => {
+          const page = await doc.getPage(i + 1);
+          const vp = page.getViewport({ scale: 1 });
+          const tc = await page.getTextContent();
+          return { items: tc.items.filter((it: any) => 'str' in it) as any, toScene: (x: number, y: number) => vp.convertToViewportPoint(x, y) as [number, number] };
+        })().catch(() => null);
+        texts.set(i, p);
+      }
+      return p;
+    };
+    return collectNotes(this.ann.snapshot(), pageText);
+  }
+
+  /** Scrolls a note into view and marks it briefly; while annotating with Select, selects it. */
+  async jumpToNote(n: Note) {
+    const doc = this.view.doc;
+    if (!doc || this.canvas || n.page >= this.view.pageCount) return;
+    const page = await doc.getPage(n.page + 1);
+    const vp1 = page.getViewport({ scale: 1 });
+    const [ux0, uy0] = vp1.convertToPdfPoint(n.box.x0, n.box.y0);
+    const [ux1, uy1] = vp1.convertToPdfPoint(n.box.x1, n.box.y1);
+    this.view.page = n.page + 1;
+    await new Promise(r => requestAnimationFrame(r));
+    const pv = this.view.pageView(n.page);
+    if (!pv?.div || !pv.viewport) return;
+    const [ax, ay] = pv.viewport.convertToViewportPoint(ux0, uy0);
+    const [bx, by] = pv.viewport.convertToViewportPoint(ux1, uy1);
+    const x = Math.min(ax, bx), y = Math.min(ay, by), w = Math.abs(bx - ax), hgt = Math.abs(by - ay);
+    const div = pv.div as HTMLElement;
+    const dr = div.getBoundingClientRect(), cr = this.el.container.getBoundingClientRect();
+    const top = dr.top + div.clientTop + y, left = dr.left + div.clientLeft + x;
+    this.el.container.scrollBy({
+      top: top + hgt / 2 - (cr.top + cr.height / 3),
+      left: left < cr.left || left + w > cr.right ? left + w / 2 - (cr.left + cr.width / 2) : 0,
+    });
+    div.querySelector('.note-flash')?.remove();
+    const flash = h('div', { class: 'note-flash', style: { left: x - 3 + 'px', top: y - 3 + 'px', width: w + 6 + 'px', height: hgt + 6 + 'px' } });
+    div.append(flash);
+    setTimeout(() => flash.remove(), 1700);
+    if (this.ann.annotating && this.ann.toolName === 'select') {
+      const l = await this.ann.ensureLayer(n.page);
+      const o = l?.canvas.getObjects().find(o => o.id === n.id);
+      if (l && o && o.selectable !== false) {
+        l.canvas.setActiveObject(o);
+        l.canvas.requestRenderAll();
+        this.ann.onSelection(l);
+      }
+    }
+  }
+
+  /** Opens the sidebar on its Notes tab. */
+  showNotes() {
+    if (!this.doc || this.canvas) return;
+    this.root.classList.add('side-open');
+    this.el.sideBtn.classList.add('on');
+    this.sidebar.showNotes();
+  }
+
+  /** Saves the notes list as Markdown. */
+  async exportNotes() {
+    if (!this.doc) return;
+    this.ann.finishEditing();
+    const notes = await this.notes();
+    const md = notesToMarkdown(this.doc.name, notes);
+    const suggested = this.doc.path ? this.doc.path.replace(/(\.pdf)?$/i, ' notes.md') : this.doc.name + ' notes.md';
+    const r = await api.exportText(suggested, md);
+    if (r.ok) toast(`Notes saved to ${r.path!.split(/[\\/]/).pop()}`);
+    else if (r.error) toast('Couldn’t save the notes: ' + r.error, 5000);
+  }
+
   /** Annotate button and A key: full annotation mode with the rail, or finish annotating. */
   private toggleAnnotate() {
     if (this.ann.annotating) return this.setAnnotating(false);
@@ -746,7 +830,12 @@ export class App {
   }
 
   private wireAnnotations() {
-    this.ann.on('change', () => this.setDirty(true));
+    let notesTimer = 0;
+    this.ann.on('change', () => {
+      this.setDirty(true);
+      clearTimeout(notesTimer);
+      notesTimer = setTimeout(() => this.sidebar.refreshNotes(), 250) as unknown as number;
+    });
     this.ann.on('edit', ({ layer, obj }: { layer: PageLayer; obj: FabricObject }) => void this.editObject(layer, obj));
   }
 
@@ -822,6 +911,8 @@ export class App {
         { label: 'Delete this page', icon: 'pageRemove', disabled: !has || this.view.pageCount <= 1, action: () => void this.deletePage(this.view.page) },
         { label: 'Rotate clockwise', icon: 'rotateRight', disabled: !has, action: () => this.view.rotate(90) },
         { label: 'Rotate counterclockwise', icon: 'rotateLeft', disabled: !has, action: () => this.view.rotate(-90) },
+        { label: 'Notes list', icon: 'annotate', disabled: !has, action: () => this.showNotes() },
+        { label: 'Export notes…', icon: 'export', disabled: !has, action: () => void this.exportNotes() },
       ]),
       { label: 'Full screen', icon: 'fullscreen', hint: 'F11', action: () => this.toggleFullScreen() },
       { label: 'Show in folder', icon: 'folderOpen', disabled: !has || !this.doc?.path, action: () => void api.showInFolder(this.doc!.path) },

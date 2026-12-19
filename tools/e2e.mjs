@@ -344,6 +344,53 @@ const pdfjsAnnots = await win.locator('.page[data-page-number="1"] .annotationLa
 check('no duplicate copies drawn by the reader', pdfjsAnnots === 0, `pdf.js annotation elements on page 1: ${pdfjsAnnots}`);
 check('reopened file is clean (not edited)', !(await win.locator('.docstate.on').count()));
 await win.screenshot({ path: path.join(out, '09-reopened.png') });
+
+// Notes list: every annotation with its page, type, colour and text; click to jump; export.
+{
+  await win.locator('.more, [aria-label="More options"]').first().click();
+  await win.locator('.menu .item', { hasText: 'Notes list' }).click();
+  await win.waitForSelector('.notes .note', { timeout: 10000 });
+  const listed = await win.evaluate(() => ({
+    count: document.querySelector('.notes-count').textContent,
+    pages: [...document.querySelectorAll('.notes-page')].map(e => e.textContent),
+    items: [...document.querySelectorAll('.note')].map(e => [e.querySelector('.note-label').textContent, e.querySelector('.note-text')?.textContent ?? '']),
+  }));
+  await win.screenshot({ path: path.join(out, '09b-notes-list.png') });
+  const has = (label, text = '') => listed.items.some(([l, t]) => l === label && t.includes(text));
+  check('notes list shows every annotation by page, with type and text', listed.count === `${totalBefore} notes` && listed.items.length === totalBefore && listed.pages.join() === 'Page 1,Page 2,Page 3,Page 4'
+    && has('Text box', 'Check this step') && has('Equation', '\\sigma^2') && has('Graph', 'y = ') && has('Rectangle') && has('Highlighter') && has('Image'), JSON.stringify(listed));
+  // Click a note: the page scrolls to it and it is marked.
+  await win.evaluate(() => { window.__app.view.page = 4; });
+  await win.waitForTimeout(500);
+  await win.locator('.note', { hasText: 'Check this step' }).click();
+  await win.waitForTimeout(400);
+  const jump = await win.evaluate(() => {
+    const f = document.querySelector('.page[data-page-number="1"] .note-flash')?.getBoundingClientRect();
+    const c = document.querySelector('.doc-scroll').getBoundingClientRect();
+    return { page: window.__app.view.page, flash: !!f, inView: !!f && f.top >= c.top && f.bottom <= c.bottom };
+  });
+  check('clicking a note scrolls to it and marks it', jump.page === 1 && jump.flash && jump.inView, JSON.stringify(jump));
+  // The list follows changes: a highlighter stroke over the text line shows up with the words it covers.
+  const tl = await win.locator('.page[data-page-number="1"] .textLayer span:not(:empty)').nth(1).boundingBox();
+  await win.keyboard.press('h');
+  await stroke(win, [[tl.x + 2, tl.y + tl.height / 2], [tl.x + tl.width * 0.5, tl.y + tl.height / 2 + 1]]);
+  await win.waitForTimeout(600);
+  const live = await win.evaluate(() => ({ count: document.querySelector('.notes-count').textContent, texts: [...document.querySelectorAll('.note')].map(e => e.querySelector('.note-text')?.textContent ?? '') }));
+  check('the list updates and shows the words under a highlighter stroke', live.count === `${totalBefore + 1} notes` && live.texts.some(t => t.startsWith('Selectable text line')), JSON.stringify(live));
+  // Export as Markdown
+  const md = path.join(work, 'notes.md');
+  await app.evaluate(({ dialog }, t) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: t }); }, md);
+  await win.locator('.notes-head button', { hasText: 'Export' }).click();
+  await win.waitForFunction(() => /Notes saved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 10000 });
+  const mdText = fs.existsSync(md) ? fs.readFileSync(md, 'utf8') : '';
+  fs.writeFileSync(path.join(out, 'notes-export.md'), mdText);
+  const bullets = mdText.split('\n').filter(l => l.startsWith('- **')).length;
+  check('notes export as Markdown, grouped by page', mdText.startsWith('# Notes: five-pages.pdf') && mdText.includes('## Page 4') && mdText.includes('- **Text box** (black): Check this step') && /- \*\*Equation\*\*.*: `\\sigma\^2/.test(mdText) && /- \*\*Highlighter\*\* \(yellow\): “Selectable text line/.test(mdText) && bullets === totalBefore + 1, `${bullets} items`);
+  await win.keyboard.press('Control+z');
+  await win.keyboard.press('Escape');
+  await win.locator('button[title="Pages and contents"]').click();
+  await win.waitForTimeout(400);
+}
 // Second save must not duplicate annotations
 await win.keyboard.press('p');
 b = await pageBox(win, 1);

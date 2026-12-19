@@ -37,6 +37,7 @@ PDFs you open in Edge from the web are not affected.
 | Full screen | F11, or More → Full screen |
 | Go to page | Ctrl+G, or type in the page box |
 | Pages and contents | The sidebar button at the top left |
+| Notes list | More → Notes list, or the **Notes** tab in the sidebar. It lists every annotation by page, with its type, colour and text (highlights show the words they cover). Click one to jump to it. **Export…** (also in the More menu) saves the list as a Markdown file |
 | Start annotating | A or the **Annotate** button (shows the tool rail), or hover the right edge |
 | Quick pen / highlighter / eraser | The three buttons in the top bar, or P / H / E. These draw without opening the side rail. Esc or the Annotate button stops drawing |
 | Tool options | Click the active tool again (the options drop down under a top-bar button), or right-click any tool |

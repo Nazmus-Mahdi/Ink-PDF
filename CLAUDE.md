@@ -32,6 +32,7 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 - pdf.js removes unknown children of a page div on reset; a MutationObserver re-attaches layers. Don't remove it.
 - Reading mode: `.ink-layer` has `pointer-events:none` so text selection and links work.
 - Open order: `ann.reset()` must run before `view.open()`. `open()` resolves after 'pagesinit' (it sets the start zoom there; pdf.js ignores earlier scale changes), and 'pagesinit' starts the page observer that `reset()` would otherwise disconnect.
+- Notes list (`notes.ts`, sidebar Notes tab) reads `ann.snapshot()` JSON only: boxes come from the stored geometry, highlight text from pdf.js text content (characters split evenly along each item's baseline). Export goes through `file:export-text` in main.
 - Clipboard: Electron 45 has only the async `clipboard.read/write/has` API (no readImage). Copying annotations clears the system clipboard so an older picture doesn't win on Ctrl+V.
 - Page insert/delete (`App.changePages`) rewrites the base bytes with pdf-lib, remaps annotation page indexes, then reloads (reset → open). Undo is the toast; it is not in the annotation undo stack.
 - Infinite canvas files: `/InkPDFData` has a `canvas` field (`bg`, `view`). The page is regenerated on every save from the content bounds + 24 pt; transform user→scene is `[k,0,0,-k,left,bottom]` (k = UserUnit, >1 only past 14,000 pt). The screen background (CSS) and the PDF pattern both anchor cells at scene multiples of `CELL`.
