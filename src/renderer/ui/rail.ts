@@ -109,13 +109,22 @@ export class Rail {
     stage.addEventListener('pointerleave', () => this.scheduleHide());
     this.el.addEventListener('pointerenter', () => clearTimeout(this.hideTimer));
     this.flyout.addEventListener('pointerenter', () => clearTimeout(this.hideTimer));
-    document.addEventListener('pointerdown', e => {
-      if (this.flyout.hidden) return;
-      const t = e.target as Node;
-      if (!this.flyout.contains(t) && !this.el.contains(t) && !(t as HTMLElement).closest?.('.menu, .qt')) this.closeFlyout();
-    }, true);
+    document.addEventListener('pointerdown', this.onDocPointer, true);
     this.refresh();
     this.refreshHistory();
+  }
+
+  private onDocPointer = (e: PointerEvent) => {
+    if (this.flyout.hidden) return;
+    const t = e.target as Node;
+    if (!this.flyout.contains(t) && !this.el.contains(t) && !(t as HTMLElement).closest?.('.menu, .qt')) this.closeFlyout();
+  };
+
+  /** Stops listening to the page (the rail of a closed tab). */
+  dispose() {
+    document.removeEventListener('pointerdown', this.onDocPointer, true);
+    clearTimeout(this.hideTimer);
+    clearTimeout(this.showTimer);
   }
 
   /** Title-bar shortcuts for the most used tools. Same behaviour as the rail buttons. */

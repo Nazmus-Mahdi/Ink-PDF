@@ -20,6 +20,7 @@ import { equationDialog, graphDialog } from './ui/mathDialogs';
 import { closeMenu, showDialog, showMenu, toast, type MenuItem } from './ui/overlay';
 import { Rail } from './ui/rail';
 import { Sidebar } from './ui/sidebar';
+import { TabBar } from './ui/tabbar';
 
 declare global {
   interface Window {
@@ -37,6 +38,22 @@ interface OpenDoc {
   hadInk: boolean;
 }
 
+/** One open document: its own viewer, annotations, rail and sidebar. Only the active tab is shown. */
+interface DocTab {
+  id: number;
+  pane: HTMLElement;
+  container: HTMLDivElement;
+  view: DocViewer;
+  ann: Annotations;
+  rail: Rail;
+  sidebar: Sidebar;
+  quick: HTMLButtonElement[];
+  doc: OpenDoc | null;
+  dirty: boolean;
+  /** Set while the document is an infinite canvas. */
+  canvas: CanvasView | null;
+}
+
 /** Blank space around an infinite canvas drawing when it is saved as a page. */
 const CANVAS_MARGIN = 24;
 
@@ -44,15 +61,24 @@ const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 
 export class App {
   private root = document.getElementById('app')!;
-  private doc: OpenDoc | null = null;
-  private dirty = false;
   private busy = false;
-  private view!: DocViewer;
-  private ann!: Annotations;
-  private rail!: Rail;
-  private sidebar!: Sidebar;
-  /** Set while the document is an infinite canvas. */
-  private canvas: CanvasView | null = null;
+  private tabs: DocTab[] = [];
+  private tab!: DocTab;
+  private nextTabId = 1;
+  private tabbar!: TabBar;
+  /** Files opened from outside (Explorer, other windows) wait here while another one loads. */
+  private openQueue: Promise<void> = Promise.resolve();
+  private closingWindow = false;
+  // The active tab's document and tools. Everything below works on the active tab.
+  private get doc() { return this.tab.doc; }
+  private set doc(d: OpenDoc | null) { this.tab.doc = d; }
+  private get dirty() { return this.tab.dirty; }
+  private get view() { return this.tab.view; }
+  private get ann() { return this.tab.ann; }
+  private get rail() { return this.tab.rail; }
+  private get sidebar() { return this.tab.sidebar; }
+  private get canvas() { return this.tab.canvas; }
+  private set canvas(c: CanvasView | null) { this.tab.canvas = c; }
   private el = {} as {
     titlebar: HTMLElement;
     name: HTMLElement;
@@ -69,6 +95,7 @@ export class App {
     searchBtn: HTMLButtonElement;
     more: HTMLButtonElement;
     stage: HTMLElement;
+    /** The active tab's scrolling area. */
     container: HTMLDivElement;
     start: HTMLElement;
     recent: HTMLElement;
@@ -83,22 +110,7 @@ export class App {
   async init() {
     loadToolSettings();
     this.buildShell();
-    this.view = new DocViewer(this.el.container, this.el.container.querySelector('.pdfViewer') as HTMLDivElement);
-    this.ann = new Annotations(this.view);
-    this.sidebar = new Sidebar(this.view);
-    this.el.stage.before(this.sidebar.el);
-    this.sidebar.onPageMenu = (i, x, y) => this.pageMenu(i + 1, x, y);
-    this.rail = new Rail(this.el.stage, this.ann, {
-      equation: () => void this.insertEquation(),
-      graph: () => void this.insertGraph(),
-      image: anchor => void this.imageMenu(anchor),
-      edit: o => void this.editObject(this.ann.active!, o),
-      done: () => this.setAnnotating(false),
-      activate: t => this.useTool(t),
-    });
-    this.el.quick.append(...this.rail.quickButtons(['pen', 'highlighter', 'eraser']));
-    this.wireViewer();
-    this.wireAnnotations();
+    this.activate(this.createTab());
     this.wireWindow();
     const init = await api.initial();
     this.root.classList.toggle('dev', !!init.dev);
@@ -160,8 +172,7 @@ export class App {
       h('div', { class: 'tb-right' }, this.el.searchBtn, h('div', { class: 'annot-group doc-only' }, this.el.quick, this.el.annotBtn), this.el.saveBtn, this.el.more, h('div', { class: 'wco' })),
     );
 
-    // Stage: the scrolling document, find bar, start screen and overlays.
-    this.el.container = h('div', { class: 'doc-scroll', tabindex: '0' }, h('div', { class: 'pdfViewer' })) as HTMLDivElement;
+    // Stage: one pane per tab (scrolling document and tools), find bar, start screen and overlays.
     this.el.findInput = h('input', { type: 'search', class: 'find-in', placeholder: 'Find in document', 'aria-label': 'Find in document', spellcheck: false });
     this.el.findCount = h('span', { class: 'find-count' });
     const caseBtn = h('button', { type: 'button', class: 'fb toggle', title: 'Match case', 'aria-pressed': 'false' }, icon('caseSensitive', 17));
@@ -203,11 +214,21 @@ export class App {
     this.el.loading.hidden = true;
     this.el.drop = h('div', { class: 'drop' }, h('div', { class: 'drop-card' }, icon('file', 28), h('span', {}, 'Drop to open')));
     this.el.drop.hidden = true;
-    this.el.stage = h('main', { class: 'stage' }, this.el.container, this.el.findbar, this.el.start, this.el.loading, this.el.drop);
+    this.el.stage = h('main', { class: 'stage' }, this.el.findbar, this.el.start, this.el.loading, this.el.drop);
 
+    this.tabbar = new TabBar({
+      select: id => this.selectTab(id),
+      close: id => void this.closeTab(this.tabs.find(t => t.id === id)),
+      closeOthers: id => void this.closeOtherTabs(id),
+      showInFolder: id => {
+        const p = this.tabs.find(t => t.id === id)?.doc?.path;
+        if (p) void api.showInFolder(p);
+      },
+      open: () => void this.openDialog(),
+    });
     const body = h('div', { class: 'body' }, this.el.stage);
     clear(this.root);
-    this.root.append(this.el.titlebar, body);
+    this.root.append(this.el.titlebar, this.tabbar.el, body);
     this.root.classList.add('no-doc');
   }
 
@@ -245,21 +266,225 @@ export class App {
     this.el.recent.append(h('div', { class: 'recent-head' }, 'Recent'), ul);
   }
 
+  // ================================================================== tabs
+
+  /** A new, empty tab. It is not shown until it is activated. */
+  private createTab(): DocTab {
+    const container = h('div', { class: 'doc-scroll', tabindex: '0' }, h('div', { class: 'pdfViewer' })) as HTMLDivElement;
+    const pane = h('div', { class: 'tab-pane' }, container);
+    pane.hidden = true;
+    this.el.findbar.before(pane);
+    const view = new DocViewer(container, container.querySelector('.pdfViewer') as HTMLDivElement);
+    const ann = new Annotations(view);
+    const sidebar = new Sidebar(view);
+    sidebar.onPageMenu = (i, x, y) => this.pageMenu(i + 1, x, y);
+    const rail = new Rail(pane, ann, {
+      equation: () => void this.insertEquation(),
+      graph: () => void this.insertGraph(),
+      image: anchor => void this.imageMenu(anchor),
+      edit: o => void this.editObject(this.ann.active!, o),
+      done: () => this.setAnnotating(false),
+      activate: t => this.useTool(t),
+    });
+    const quick = rail.quickButtons(['pen', 'highlighter', 'eraser']);
+    const tab: DocTab = { id: this.nextTabId++, pane, container, view, ann, rail, sidebar, quick, doc: null, dirty: false, canvas: null };
+    // New tabs open next to the current one.
+    const at = this.tab ? this.tabs.indexOf(this.tab) + 1 : this.tabs.length;
+    this.tabs.splice(at, 0, tab);
+    this.wireViewer(tab);
+    this.wireAnnotations(tab);
+    return tab;
+  }
+
+  /** Shows a tab and points the title bar, find bar and shortcuts at its document. */
+  private activate(tab: DocTab) {
+    const prev = this.tab; // undefined at start-up; may be a tab that was just closed
+    const old = this.tabs.includes(prev) ? prev : null;
+    if (old && old !== tab) {
+      if (!this.el.findbar.hidden) this.closeFind();
+      closeMenu();
+      old.ann.setSpace(false);
+      old.pane.hidden = true;
+      old.sidebar.el.remove();
+    }
+    this.tab = tab;
+    tab.pane.hidden = false;
+    if (!tab.sidebar.el.isConnected) this.el.stage.before(tab.sidebar.el);
+    this.el.container = tab.container;
+    this.el.quick.replaceChildren(...tab.quick);
+    this.root.classList.toggle('is-canvas', !!tab.canvas);
+    if (prev && prev !== tab) this.showActive();
+    this.renderTabs();
+  }
+
+  /** Brings the title bar up to date with the active tab after a switch. */
+  private showActive() {
+    const tab = this.tab;
+    const d = tab.doc;
+    if (!d) {
+      this.syncAnnotateUi(false);
+      void this.showStart();
+      return;
+    }
+    this.root.classList.remove('no-doc');
+    this.el.start.hidden = true;
+    this.el.name.textContent = d.name;
+    this.el.name.title = d.path || 'Not saved yet';
+    api.setTitle(`${d.name} – Ink PDF`);
+    this.showDirty();
+    this.syncAnnotateUi(tab.ann.annotating);
+    if (tab.canvas) {
+      this.updateZoomLabel();
+      this.updateFitBtn();
+      tab.canvas.host.focus();
+      return;
+    }
+    const v = tab.view;
+    // The window may have been resized while the tab was hidden: refit and redraw.
+    const sv = v.scaleValue;
+    if (typeof sv === 'string' && sv && !Number.isFinite(Number(sv))) v.setScale(sv as any);
+    v.viewer.update();
+    this.el.pageCount.textContent = `/ ${v.pageCount}`;
+    this.el.pageIn.value = String(v.page);
+    this.updateZoomLabel();
+    this.updateFitBtn();
+    if (this.root.classList.contains('side-open')) tab.sidebar.build();
+    tab.container.focus();
+  }
+
+  private selectTab(id: number) {
+    const t = this.tabs.find(x => x.id === id);
+    if (!t || t === this.tab || this.busy) return;
+    this.activate(t);
+  }
+
+  /** Next (1) or previous (-1) tab, wrapping around. */
+  private cycleTab(dir: 1 | -1) {
+    if (this.tabs.length < 2 || this.busy) return;
+    const i = this.tabs.indexOf(this.tab);
+    this.activate(this.tabs[(i + dir + this.tabs.length) % this.tabs.length]);
+  }
+
+  private renderTabs() {
+    this.tabbar.render(this.tabs.map(t => ({
+      id: t.id,
+      name: t.doc?.name ?? (t === this.tab && this.busy ? 'Opening…' : 'New tab'),
+      path: t.doc?.path ?? '',
+      dirty: t.dirty,
+    })), this.tab.id);
+    this.root.classList.toggle('has-tabs', this.tabs.length > 1);
+  }
+
+  /** Tells the main process which files this window has open and whether any has unsaved changes. */
+  private syncWindow() {
+    api.setFiles(this.tabs.map(t => t.doc?.path ?? '').filter(Boolean));
+    api.setDirty(this.tabs.some(t => t.dirty));
+  }
+
+  /** Asks to save a tab with unsaved changes. Resolves false when the user cancels. */
+  private async confirmClose(tab: DocTab): Promise<boolean> {
+    if (!tab.dirty || !tab.doc) return true;
+    if (tab !== this.tab) this.activate(tab);
+    const choice = await showDialog({
+      title: `Save changes to ${tab.doc.name}?`,
+      body: h('p', { class: 'msg' }, 'Your annotations will be lost if you don’t save them.'),
+      actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'discard', label: 'Don’t save' }, { id: 'save', label: 'Save', primary: true }],
+    });
+    if (choice === 'save') return this.save();
+    return choice === 'discard';
+  }
+
+  /** Closes a tab, asking to save first. The last tab goes back to the start screen. */
+  async closeTab(tab: DocTab | undefined = this.tab): Promise<boolean> {
+    if (!tab || this.busy) return false;
+    if (!(await this.confirmClose(tab))) return false;
+    this.discardTab(tab);
+    return true;
+  }
+
+  private async closeOtherTabs(id: number) {
+    for (const t of [...this.tabs]) {
+      if (t.id === id) continue;
+      if (!(await this.closeTab(t))) return;
+    }
+    this.selectTab(id);
+  }
+
+  /** Removes a tab without asking. */
+  private discardTab(tab: DocTab) {
+    tab.view.close();
+    tab.ann.reset({});
+    tab.canvas?.dispose();
+    tab.canvas = null;
+    tab.doc = null;
+    tab.dirty = false;
+    if (this.tabs.length === 1) {
+      // The window stays open on the start screen.
+      tab.ann.setAnnotating(false);
+      tab.rail.enabled = false;
+      this.root.classList.remove('is-canvas', 'annotating');
+      if (!this.el.findbar.hidden) this.closeFind();
+      this.showActive();
+      this.renderTabs();
+      this.syncWindow();
+      return;
+    }
+    const i = this.tabs.indexOf(tab);
+    this.tabs.splice(i, 1);
+    tab.rail.dispose();
+    tab.pane.remove();
+    tab.sidebar.el.remove();
+    if (tab === this.tab) this.activate(this.tabs[Math.min(i, this.tabs.length - 1)]);
+    else this.renderTabs();
+    this.syncWindow();
+  }
+
+  /** Closing the window: asks about each tab with unsaved changes, then closes. */
+  private async closeWindow() {
+    if (this.closingWindow) return;
+    this.closingWindow = true;
+    try {
+      for (const t of [...this.tabs]) if (!(await this.confirmClose(t))) return;
+      api.closeNow();
+    } finally {
+      this.closingWindow = false;
+    }
+  }
+
+  /** Opens files one after another, so several arriving at once each get a tab. */
+  private queueOpen(p: string) {
+    this.openQueue = this.openQueue.then(async () => {
+      while (this.busy) await new Promise(r => setTimeout(r, 50));
+      await this.openPath(p);
+    });
+    return this.openQueue;
+  }
+
   // ================================================================== opening
 
   async openDialog() {
-    const p = await api.openDialog();
-    if (p) await this.openOrNewWindow(p);
+    // Each picked file opens in its own tab.
+    for (const p of (await api.openDialog()) ?? []) await this.queueOpen(p);
   }
 
-  private async openOrNewWindow(p: string) {
-    if (this.doc) await api.openInNewWindow(p);
-    else await this.openPath(p);
-  }
-
+  /** Opens a PDF in a new tab (or in this tab while it shows the start screen). */
   async openPath(p: string) {
     if (this.busy) return;
+    const same = this.tabs.find(t => t.doc?.path && t.doc.path.toLowerCase() === p.toLowerCase());
+    if (same) {
+      // Already open: show that tab.
+      this.activate(same);
+      return;
+    }
+    const prev = this.tab;
+    const fresh = !!this.doc;
     this.busy = true;
+    if (fresh) {
+      this.activate(this.createTab());
+      this.root.classList.add('no-doc');
+      this.syncAnnotateUi(false);
+    }
+    this.renderTabs();
     this.el.loading.hidden = false;
     this.el.start.hidden = true;
     try {
@@ -298,11 +523,27 @@ export class App {
           actions: [{ id: 'ok', label: 'OK', primary: true }],
         });
       }
-      if (!this.doc) await this.showStart();
+      if (!this.doc) {
+        if (fresh) this.dropFreshTab(prev);
+        else await this.showStart();
+      }
     } finally {
       this.busy = false;
       this.el.loading.hidden = true;
+      this.renderTabs();
+      this.syncWindow();
     }
+  }
+
+  /** A new tab whose document didn't open goes away; the tab before it comes back. */
+  private dropFreshTab(prev: DocTab) {
+    const t = this.tab;
+    this.tabs.splice(this.tabs.indexOf(t), 1);
+    t.view.close();
+    t.rail.dispose();
+    t.pane.remove();
+    t.sidebar.el.remove();
+    this.activate(prev);
   }
 
   /** Title bar, rail and panels for the document that was just loaded. */
@@ -332,7 +573,8 @@ export class App {
 
   private afterPdfOpen() {
     const doc = this.view.doc!;
-    (doc.annotationStorage as any).onSetModified = () => this.setDirty(true);
+    const tab = this.tab;
+    (doc.annotationStorage as any).onSetModified = () => this.setDirty(true, tab);
     this.el.pageCount.textContent = `/ ${doc.numPages}`;
     if (this.root.classList.contains('side-open')) this.sidebar.build();
   }
@@ -342,14 +584,19 @@ export class App {
   async newDocDialog() {
     const spec = await newDocDialog();
     if (!spec) return;
-    // A window holds one document: a new one gets its own window when this one is busy.
-    if (this.doc) api.newWindow(spec);
-    else await this.newDocument(spec);
+    // A window with a document opens the new one in a new tab.
+    await this.newDocument(spec);
   }
 
   async newDocument(spec: NewDocSpec) {
-    if (this.busy || this.doc) return;
+    if (this.busy) return;
+    const prev = this.tab;
+    const fresh = !!this.doc;
     this.busy = true;
+    if (fresh) {
+      this.activate(this.createTab());
+      this.syncAnnotateUi(false);
+    }
     try {
       if (spec.kind === 'canvas') {
         this.doc = { path: '', name: 'Untitled canvas', base: new Uint8Array(), hadInk: false };
@@ -364,9 +611,12 @@ export class App {
     } catch (err) {
       this.doc = null;
       await showDialog({ title: 'Couldn’t create the PDF', body: h('p', { class: 'msg' }, friendlyError(err)), actions: [{ id: 'ok', label: 'OK', primary: true }] });
-      await this.showStart();
+      if (fresh) this.dropFreshTab(prev);
+      else await this.showStart();
     } finally {
       this.busy = false;
+      this.renderTabs();
+      this.syncWindow();
     }
   }
 
@@ -541,9 +791,16 @@ export class App {
 
   // ================================================================== saving
 
-  private setDirty(d: boolean) {
-    this.dirty = d;
-    api.setDirty(d);
+  private setDirty(d: boolean, tab = this.tab) {
+    const changed = tab.dirty !== d;
+    tab.dirty = d;
+    if (tab === this.tab) this.showDirty();
+    if (changed) this.renderTabs();
+    this.syncWindow();
+  }
+
+  private showDirty() {
+    const d = this.dirty;
     this.el.state.textContent = d ? 'Edited' : '';
     this.el.state.classList.toggle('on', d);
     this.el.saveBtn.classList.toggle('attention', d);
@@ -611,6 +868,7 @@ export class App {
       this.el.name.title = target;
       api.setTitle(`${this.doc.name} – Ink PDF`);
       this.setDirty(false);
+      this.renderTabs();
       toast('Saved as ' + this.doc.name);
       return true;
     } catch (err) {
@@ -638,11 +896,15 @@ export class App {
   setAnnotating(on: boolean) {
     if (on && !this.doc) return;
     this.ann.setAnnotating(on);
+    this.syncAnnotateUi(on);
+    if (!on) this.el.container.focus();
+  }
+
+  private syncAnnotateUi(on: boolean) {
     this.root.classList.toggle('annotating', on);
     this.el.annotBtn.classList.toggle('on', on);
     this.el.annotBtn.setAttribute('aria-pressed', String(on));
     this.el.annotBtn.title = on ? 'Finish annotating (Esc)' : 'Annotate (A)';
-    if (!on) this.el.container.focus();
   }
 
   /** Annotate button and A key: full annotation mode with the rail, or finish annotating. */
@@ -727,27 +989,33 @@ export class App {
 
   // ================================================================== viewer wiring
 
-  private wireViewer() {
-    const bus = this.view.eventBus;
+  /** Viewer events of one tab; the title bar only follows the active tab. */
+  private wireViewer(tab: DocTab) {
+    const bus = tab.view.eventBus;
+    const active = () => tab === this.tab;
     bus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => {
-      if (document.activeElement !== this.el.pageIn) this.el.pageIn.value = String(pageNumber);
+      if (active() && document.activeElement !== this.el.pageIn) this.el.pageIn.value = String(pageNumber);
     });
     bus.on('scalechanging', ({ scale }: { scale: number }) => {
+      if (!active()) return;
       (this.el.zoomBtn.firstChild as HTMLElement).textContent = Math.round(scale * 100) + '%';
       this.updateFitBtn();
-      this.rail.positionSelbar();
+      tab.rail.positionSelbar();
     });
-    bus.on('updatefindmatchescount', ({ matchesCount }: any) => this.showFindCount(matchesCount));
+    bus.on('updatefindmatchescount', ({ matchesCount }: any) => {
+      if (active()) this.showFindCount(matchesCount);
+    });
     bus.on('updatefindcontrolstate', ({ state, matchesCount }: any) => {
+      if (!active()) return;
       this.showFindCount(matchesCount);
       this.el.findbar.classList.toggle('notfound', state === 1 && !!this.el.findInput.value);
     });
-    this.el.container.addEventListener('scroll', () => this.rail.positionSelbar(), { passive: true });
+    tab.container.addEventListener('scroll', () => tab.rail.positionSelbar(), { passive: true });
   }
 
-  private wireAnnotations() {
-    this.ann.on('change', () => this.setDirty(true));
-    this.ann.on('edit', ({ layer, obj }: { layer: PageLayer; obj: FabricObject }) => void this.editObject(layer, obj));
+  private wireAnnotations(tab: DocTab) {
+    tab.ann.on('change', () => this.setDirty(true, tab));
+    tab.ann.on('edit', ({ layer, obj }: { layer: PageLayer; obj: FabricObject }) => void this.editObject(layer, obj));
   }
 
   private toggleSidebar() {
@@ -810,6 +1078,7 @@ export class App {
       { label: 'Open…', icon: 'folderOpen', hint: 'Ctrl+O', action: () => void this.openDialog() },
       { label: 'New PDF…', icon: 'newPdf', hint: 'Ctrl+Shift+N', action: () => void this.newDocDialog() },
       { label: 'New window', icon: 'newWindow', hint: 'Ctrl+N', action: () => api.newWindow() },
+      { label: 'Close tab', icon: 'close', hint: 'Ctrl+W', disabled: !has, action: () => void this.closeTab() },
       { separator: true },
       { label: 'Save', icon: 'save', hint: 'Ctrl+S', disabled: !has, action: () => void this.save() },
       { label: 'Save a copy…', hint: 'Ctrl+Shift+S', disabled: !has, action: () => void this.saveAs() },
@@ -871,6 +1140,9 @@ export class App {
         ['Ctrl+F · F3', 'Find · next match'], ['Ctrl + wheel · Ctrl+= / −', 'Zoom'], ['Ctrl+0', 'Fit to width'],
         ['Page Up / Down · Home / End', 'Move through pages'], ['Ctrl+G', 'Go to page'],
       ]],
+      ['Tabs', [
+        ['Ctrl+O', 'Open a PDF in a new tab'], ['Ctrl+Tab · Ctrl+Shift+Tab', 'Next tab · previous tab'], ['Ctrl+W', 'Close tab'],
+      ]],
       ['Annotating', [
         ['A', 'Show or hide the tools'], ['V · L', 'Select · lasso'], ['P · H · E', 'Pen · highlighter · eraser'], ['S · T', 'Shapes · text'],
         ['Ctrl+E · Ctrl+Shift+G', 'Equation · graph'], ['Ctrl+Z · Ctrl+Y', 'Undo · redo'], ['Ctrl+C · X · V · D', 'Copy · cut · paste · duplicate'],
@@ -924,10 +1196,8 @@ export class App {
   // ================================================================== window, keyboard, drag and drop
 
   private wireWindow() {
-    api.on('app:open-file', (p: string) => void this.openOrNewWindow(p));
-    api.on('app:save-and-close', async () => {
-      if (await this.save()) api.closeNow();
-    });
+    api.on('app:open-file', (p: string) => void this.queueOpen(p));
+    api.on('app:close-request', () => void this.closeWindow());
     api.on('app:theme', (t: string) => localStorage.setItem('ink.theme', t));
 
     window.addEventListener('keydown', e => this.onKey(e, true));
@@ -965,11 +1235,10 @@ export class App {
         for (const f of imgs) await this.insertImage(f);
         return;
       }
-      for (const [i, f] of pdfs.entries()) {
+      // Each dropped PDF opens in its own tab.
+      for (const f of pdfs) {
         const p = api.pathForFile(f);
-        if (!p) continue;
-        if (i === 0) await this.openOrNewWindow(p);
-        else await api.openInNewWindow(p);
+        if (p) await this.queueOpen(p);
       }
     });
   }
@@ -1019,6 +1288,8 @@ export class App {
     if (e.key === 'F1') return run(() => this.showShortcuts());
     if (e.key === 'F11') return run(() => this.toggleFullScreen());
     if (!this.doc) return;
+    if (ctrl && e.key === 'Tab') return run(() => this.cycleTab(e.shiftKey ? -1 : 1));
+    if (ctrl && (k === 'w' || e.key === 'F4')) return run(() => void this.closeTab());
     if (ctrl && e.shiftKey && k === 's') return run(() => void this.saveAs());
     if (ctrl && k === 's') return run(() => void this.save());
     if (ctrl && k === 'p') return run(() => void this.print());

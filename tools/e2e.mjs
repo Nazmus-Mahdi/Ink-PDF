@@ -521,6 +521,79 @@ check('reopening the saved canvas restores it as an editable canvas', cvBack.n =
 await win.screenshot({ path: path.join(out, '15-canvas-reopened.png') });
 await app.close();
 
+// ---------------------------------------------------------------- tabs: several PDFs in one window
+({ app, win, errors } = await launch(five));
+const stubOpen = (a, files) => a.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: f }); }, files);
+const tabState = () => win.evaluate(() => ({
+  tabs: [...document.querySelectorAll('.tabbar .tab')].map(t => ({ name: t.querySelector('.tab-name').textContent, on: t.classList.contains('on'), dirty: t.classList.contains('dirty') })),
+  bar: !document.querySelector('.tabbar').hidden,
+  name: document.querySelector('.docname').textContent,
+  pages: window.__app.view.pageCount,
+  edited: document.querySelector('.docstate').classList.contains('on'),
+  panes: [...document.querySelectorAll('.tab-pane')].filter(p => !p.hidden).length,
+}));
+const fivePages = await win.evaluate(() => window.__app.view.pageCount);
+const annTotal = () => win.evaluate(() => [...window.__app.ann.snapshot().values()].flat().length);
+const fiveObjs0 = await annTotal();
+check('one document shows no tab bar', !(await tabState()).bar);
+await stubOpen(app, [mixed]);
+await win.keyboard.press('Control+o');
+await win.waitForFunction(() => document.querySelectorAll('.tabbar .tab').length === 2 && window.__app.doc?.name === 'mixed-pages.pdf' && document.querySelectorAll('.tab-pane:not([hidden]) .page canvas').length > 0, null, { timeout: 15000 });
+await win.waitForTimeout(500);
+let ts = await tabState();
+const mixedPages = ts.pages;
+const mixedObjs0 = await annTotal();
+check('Ctrl+O opens a second PDF in a new tab', ts.bar && ts.tabs.length === 2 && ts.tabs[1].on && ts.name === 'mixed-pages.pdf' && ts.panes === 1 && (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1, JSON.stringify(ts));
+await win.screenshot({ path: path.join(out, '17-tabs.png') });
+await win.keyboard.press('p');
+{ const bx = await win.locator('.tab-pane:not([hidden]) .page[data-page-number="1"]').boundingBox(); await stroke(win, [[bx.x + 60, bx.y + 60], [bx.x + 160, bx.y + 120]]); }
+await win.keyboard.press('Escape');
+ts = await tabState();
+check('drawing marks only its own tab as edited', ts.edited && ts.tabs[1].dirty && !ts.tabs[0].dirty, JSON.stringify(ts.tabs));
+await win.keyboard.press('Control+Tab');
+await win.waitForTimeout(400);
+ts = await tabState();
+const fiveObjs = await annTotal();
+check('Ctrl+Tab switches to the other tab with its own pages and annotations', ts.tabs[0].on && ts.name === 'five-pages.pdf' && ts.pages === fivePages && !ts.edited && fiveObjs === fiveObjs0 && ts.panes === 1, `${ts.name}: ${ts.pages} pages, ${fiveObjs} annotations`);
+await win.locator('.tabbar .tab').nth(1).click();
+await win.waitForTimeout(400);
+ts = await tabState();
+check('clicking a tab shows its document again, still edited', ts.tabs[1].on && ts.name === 'mixed-pages.pdf' && ts.pages === mixedPages && ts.edited && (await annTotal()) === mixedObjs0 + 1, JSON.stringify(ts));
+await stubOpen(app, [five]);
+await win.keyboard.press('Control+o');
+await win.waitForTimeout(800);
+ts = await tabState();
+check('opening a PDF that is already open switches to its tab', ts.tabs.length === 2 && ts.tabs[0].on && ts.name === 'five-pages.pdf', JSON.stringify(ts.tabs));
+await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].close(); });
+await win.waitForSelector('dialog[open]', { timeout: 5000 });
+const closeAsk = await win.locator('dialog[open] h2').textContent();
+await win.locator('dialog[open] button:has-text("Cancel")').click();
+await win.waitForTimeout(300);
+check('closing the window asks about the edited tab, and Cancel keeps it open', closeAsk === 'Save changes to mixed-pages.pdf?' && (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1 && (await tabState()).name === 'mixed-pages.pdf', closeAsk);
+await win.locator('.tabbar .tab.on .tab-x').click();
+await win.waitForSelector('dialog[open]', { timeout: 5000 });
+await win.locator('dialog[open] button:has-text("Don’t save")').click();
+await win.waitForTimeout(400);
+ts = await tabState();
+const mixedSize = fs.statSync(mixed).size;
+check('closing an edited tab asks first; Don’t save closes it and hides the tab bar', ts.tabs.length === 1 && !ts.bar && ts.name === 'five-pages.pdf' && ts.panes === 1 && fs.statSync(mixed).size === mixedSize, JSON.stringify(ts));
+await app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('app:open-file', p), mixed);
+await win.waitForFunction(() => document.querySelectorAll('.tabbar .tab').length === 2 && window.__app.doc?.name === 'mixed-pages.pdf', null, { timeout: 15000 });
+check('a PDF opened from Explorer joins the window as a new tab', (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1);
+await win.keyboard.press('Control+Shift+n');
+await win.locator('dialog .card-opt[data-id="pages"]').click();
+await win.locator('dialog button:has-text("Create")').click();
+await win.waitForFunction(() => document.querySelectorAll('.tabbar .tab').length === 3 && window.__app.doc?.name === 'Untitled', null, { timeout: 10000 });
+check('New PDF opens in a new tab', (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1, JSON.stringify((await tabState()).tabs));
+for (let i = 0; i < 3; i++) {
+  await win.keyboard.press('Control+w');
+  await win.waitForTimeout(400);
+}
+ts = await tabState();
+check('Ctrl+W closes tabs; the last one goes back to the start screen', ts.tabs.length === 1 && !ts.bar && (await win.evaluate(() => !window.__app.doc && document.getElementById('app').classList.contains('no-doc') && !document.querySelector('.start').hidden)) && (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1);
+check('no errors with tabs', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+
 // ---------------------------------------------------------------- other readers: Microsoft Edge
 const browser = await chromium.launch({ channel: 'msedge', headless: false, args: ['--window-position=-2400,0'] });
 const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
