@@ -19,6 +19,7 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 - `src/renderer/app.ts` — shell UI, menus, shortcuts, open/save flow.
 - `src/renderer/pdf/viewer.ts` — wraps pdf.js `PDFViewer`. `pdfio.ts` — reads/writes our annotations with @cantoo/pdf-lib.
 - `src/renderer/canvas/` — one Fabric canvas per page (`layer.ts`), coordinator with undo (`annotations.ts`), tools in `tools/`. `canvasView.ts` is the infinite-canvas camera; in canvas mode `Annotations` drives a single layer (index 0) from it instead of pdf.js pages.
+- `src/renderer/canvas/textHighlight.ts` — highlight from selected text (pdf.js text layer → one box per line). `ui/textBar.ts` — the bar over selected text (reading mode only).
 - `src/renderer/pdf/templates.ts` — page backgrounds as PDF content (grid and dots are tiling patterns), new documents, insert page. `ui/pageDialogs.ts` — New PDF and Insert page dialogs.
 - `src/renderer/ui/` — rail and flyouts (`rail.ts`), sidebar, dialogs.
 - `src/renderer/styles.css` — all styling, light/dark via variables.
@@ -34,6 +35,7 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 - Open order: `ann.reset()` must run before `view.open()`. `open()` resolves after 'pagesinit' (it sets the start zoom there; pdf.js ignores earlier scale changes), and 'pagesinit' starts the page observer that `reset()` would otherwise disconnect.
 - Clipboard: Electron 45 has only the async `clipboard.read/write/has` API (no readImage). Copying annotations clears the system clipboard so an older picture doesn't win on Ctrl+V.
 - Page insert/delete (`App.changePages`) rewrites the base bytes with pdf-lib, remaps annotation page indexes, then reloads (reset → open). Undo is the toast; it is not in the annotation undo stack.
+- Text highlights are Fabric paths of kind `texthl` (one closed rectangle per line, fixed in place: select, recolour, delete only). Saved as `/Highlight` with `/QuadPoints` per box in the order top-left, top-right, bottom-left, bottom-right as seen on the page, plus a Multiply appearance.
 - Infinite canvas files: `/InkPDFData` has a `canvas` field (`bg`, `view`). The page is regenerated on every save from the content bounds + 24 pt; transform user→scene is `[k,0,0,-k,left,bottom]` (k = UserUnit, >1 only past 14,000 pt). The screen background (CSS) and the PDF pattern both anchor cells at scene multiples of `CELL`.
 - Untitled documents have `doc.path === ''`; Save goes to Save As (main resolves a bare name into Documents). New PDF in a window that has a document opens a new window (`win:new` carries the spec; `app:initial` returns it as `newDoc`).
 - Quick tools (title bar, P/H/E) set `rail.quiet`, so the rail stays hidden; their flyout is anchored under the button (`from-top`).

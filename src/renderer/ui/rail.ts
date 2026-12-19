@@ -380,10 +380,10 @@ export class Rail {
     if (single && (single.kind === 'equation' || single.kind === 'graph')) {
       bar.append(h('button', { type: 'button', class: 'sb text', onclick: () => this.actions.edit(single) }, icon('edit', 16), h('span', {}, 'Edit')), h('div', { class: 'vsep' }));
     }
-    const recolorable = sel.filter(o => ['ink', 'shape', 'text', 'highlight'].includes(o.kind ?? ''));
+    const recolorable = sel.filter(o => ['ink', 'shape', 'text', 'highlight', 'texthl'].includes(o.kind ?? ''));
     if (recolorable.length) {
       const cur = colorOf(recolorable[0]);
-      const hl = recolorable.every(o => o.kind === 'highlight');
+      const hl = recolorable.every(o => o.kind === 'highlight' || o.kind === 'texthl');
       const btn = h('button', { type: 'button', class: 'sb', title: 'Colour', 'aria-label': 'Colour' }, h('span', { class: 'cdot', style: { '--c': cur } as any }));
       btn.addEventListener('click', () => palettePopover(btn, hl ? HIGHLIGHT_COLORS : INK_COLORS, cur, c => this.ann.recolor(c)));
       bar.append(btn, h('div', { class: 'vsep' }));

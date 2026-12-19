@@ -386,6 +386,162 @@ const frames = mdoc.getPages().map(p => {
 });
 check('rectangles align on rotated and cropped pages', frames.every(f => f && f.every(v => Math.abs(v - 20) <= 2)), JSON.stringify(frames));
 
+// ---------------------------------------------------------------- highlight selected text
+// Drags across the page text with the mouse, as a reader would, from one text span to another.
+async function selectText(win, n, from, to = from, { fromX = 0, vertical = false } = {}) {
+  await win.evaluate(p => { window.__app.view.page = p; }, n);
+  await win.waitForTimeout(600);
+  const spans = win.locator(`.page[data-page-number="${n}"] .textLayer span:not(:empty)`);
+  const a = await spans.nth(from).boundingBox(), z = await spans.nth(to).boundingBox();
+  if (vertical) {
+    await win.mouse.move(a.x + a.width / 2, a.y + 1);
+    await win.mouse.down();
+    await win.mouse.move(z.x + z.width / 2, z.y + z.height - 1, { steps: 10 });
+  } else {
+    await win.mouse.move(a.x + 1 + fromX, a.y + a.height / 2);
+    await win.mouse.down();
+    await win.mouse.move(z.x + z.width - 1, z.y + z.height / 2, { steps: 10 });
+  }
+  await win.mouse.up();
+  await win.waitForTimeout(300);
+  return win.evaluate(() => window.getSelection().toString());
+}
+const hlObjects = (win, page) => win.evaluate(p => (window.__app.ann.snapshot().get(p) ?? []).map(s => JSON.parse(s)).filter(o => o.kind === 'texthl').map(o => ({ rects: o.path.filter(c => c[0] === 'M').length, fill: o.fill, left: o.left, top: o.top })), page);
+// Highlight boxes of a saved file in PDF user space, by page: [x0, y0, x1, y1] per box, plus the raw QuadPoints.
+function savedHighlights(doc) {
+  return doc.getPages().map(p => {
+    const out = [];
+    const annots = p.node.Annots();
+    for (let i = 0; i < (annots?.size() ?? 0); i++) {
+      const d = annots.lookup(i);
+      if (!(d instanceof PDFDict) || d.get(PDFName.of('Subtype'))?.toString() !== '/Highlight') continue;
+      const q = d.lookup(PDFName.of('QuadPoints')).asArray().map(x => x.asNumber());
+      const boxes = [];
+      for (let k = 0; k < q.length; k += 8) {
+        const xs = [q[k], q[k + 2], q[k + 4], q[k + 6]], ys = [q[k + 1], q[k + 3], q[k + 5], q[k + 7]];
+        boxes.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+      }
+      const ap = d.lookup(PDFName.of('AP'))?.lookup(PDFName.of('N'));
+      const gs = ap?.dict.lookup(PDFName.of('Resources'))?.lookup(PDFName.of('ExtGState'))?.lookup(PDFName.of('GS0'));
+      out.push({ q, boxes, c: d.lookup(PDFName.of('C')).asArray().map(x => x.asNumber()), mark: d.has(PDFName.of('InkPDF')), blend: gs?.get(PDFName.of('BM'))?.toString() });
+    }
+    return out;
+  });
+}
+// Does a box cover a text line? Text item: baseline (x, y), font size s, width w, in user space.
+const covers = (b, [x, y, s, w]) => Math.abs(b[0] - x) < 2 && Math.abs(b[2] - (x + w)) < 2 && b[1] < y && b[3] > y + 0.5 * s && b[3] - b[1] < 1.6 * s;
+
+const hlFile = path.join(work, 'highlight.pdf');
+fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), hlFile);
+({ app, win, errors } = await launch(hlFile));
+// Two lines on page 1: from inside the title to the end of the text line.
+const sel1 = await selectText(win, 1, 0, 1, { fromX: 100 });
+const bar1 = await win.locator('.textbar').isVisible();
+await win.screenshot({ path: path.join(out, '17-text-selected.png') });
+check('selecting text shows the Highlight bar', bar1 && sel1.includes('page 1') && sel1.includes('gamma.'), JSON.stringify(sel1));
+await win.locator('.textbar .hl-color[data-color="#7ee081"]').click();
+await win.waitForTimeout(300);
+let hl = await hlObjects(win, 0);
+const hlState = await win.evaluate(() => ({ annotating: window.__app.ann.annotating, sel: window.getSelection().toString(), bar: !document.querySelector('.textbar').hidden }));
+await win.screenshot({ path: path.join(out, '18-text-highlighted.png') });
+check('Highlight marks the selected lines in the chosen colour, and stays in reading mode', hl.length === 1 && hl[0].rects === 2 && hl[0].fill === '#7ee081' && !hlState.annotating && !hlState.sel && !hlState.bar, JSON.stringify({ hl, hlState }));
+// The bar sits right over the text: the highlight's screen box matches the selected line.
+const fit = await win.evaluate(() => {
+  const l = window.__app.ann.layers.get(0);
+  const o = l.canvas.getObjects().find(x => x.kind === 'texthl');
+  const pts = o.getCoords().map(p => l.toClient(p.x, p.y));
+  const line = document.querySelectorAll('.page[data-page-number="1"] .textLayer span:not(:empty)')[1].getBoundingClientRect();
+  return { left: Math.min(...pts.map(p => p.x)) - line.left, bottom: Math.max(...pts.map(p => p.y)) - line.bottom };
+});
+check('highlight lines up with the text on screen', Math.abs(fit.left) < 2 && Math.abs(fit.bottom) < 2, JSON.stringify(fit));
+await win.keyboard.press('Control+z');
+await win.waitForTimeout(250);
+const hlUndo = (await hlObjects(win, 0)).length;
+await win.keyboard.press('Control+y');
+await win.waitForTimeout(250);
+check('undo and redo a text highlight', hlUndo === 0 && (await hlObjects(win, 0)).length === 1, `${hlUndo} after undo`);
+// H with text selected highlights it (page 2), in the remembered colour.
+const sel2 = await selectText(win, 2, 1);
+await win.keyboard.press('h');
+await win.waitForTimeout(300);
+const hl2 = await hlObjects(win, 1);
+const after2 = await win.evaluate(() => ({ annotating: window.__app.ann.annotating, tool: window.__app.ann.toolName }));
+check('H highlights the selected text instead of picking the highlighter', hl2.length === 1 && hl2[0].rects === 1 && hl2[0].fill === '#7ee081' && !after2.annotating, JSON.stringify({ sel2, hl2, after2 }));
+check('the bar stays hidden while annotating', await (async () => {
+  await win.keyboard.press('a');
+  await win.waitForTimeout(200);
+  const hidden = await win.locator('.textbar').isHidden();
+  await win.keyboard.press('Escape');
+  return hidden;
+})());
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+check('no errors highlighting text', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+{
+  const d = await PDFDocument.load(fs.readFileSync(hlFile));
+  const h = savedHighlights(d);
+  const p1 = h[0][0], p2 = h[1][0];
+  // Text of the fixture (user space): title at (60, 770) size 28, width 179; line at (60, 720) size 12, width 319.
+  const q = p1?.q ?? [];
+  const order = q[1] === q[3] && q[5] === q[7] && q[1] > q[5] && q[0] === q[4] && q[2] > q[0];
+  check('saved as a standard Highlight annotation with QuadPoints', !!p1 && p1.mark && p1.boxes.length === 2 && order && p1.blend === '/Multiply' && Math.abs(p1.c[0] - 0x7e / 255) < 0.01, JSON.stringify(p1));
+  check('the saved highlight covers the text in the file', !!p1 && covers(p1.boxes[1], [60, 720, 12, 319]) && p1.boxes[0][2] > 60 + 179 - 2 && p1.boxes[0][0] > 60 + 20 && !!p2 && covers(p2.boxes[0], [60, 720, 12, 319]), JSON.stringify(h.slice(0, 2).map(p => p.map(a => a.boxes.map(b => b.map(Math.round))))));
+  // pdf.js, the engine of Firefox and many other readers, sees a normal highlight.
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(hlFile)), verbosity: 0 });
+  const pd = await task.promise;
+  const list = await (await pd.getPage(1)).getAnnotations();
+  const a = list.find(x => x.subtype === 'Highlight');
+  check('other readers (pdf.js) read it as a Highlight with its own appearance', !!a && a.quadPoints?.length === 16 && a.hasAppearance, a ? `quadPoints=${a.quadPoints.length} appearance=${a.hasAppearance}` : list.map(x => x.subtype).join());
+  await task.destroy();
+}
+({ app, win, errors } = await launch(hlFile));
+await win.waitForTimeout(500);
+const back = await hlObjects(win, 0);
+const pdfjsHl = await win.locator('.page[data-page-number="1"] .annotationLayer section').count();
+check('reopening restores text highlights as editable, without copies', back.length === 1 && back[0].rects === 2 && (await hlObjects(win, 1)).length === 1 && pdfjsHl === 0 && !(await win.locator('.docstate.on').count()), JSON.stringify({ back, pdfjsHl }));
+// In annotate mode a highlight can be selected (to recolour or delete) but stays on its text.
+await win.keyboard.press('v');
+await win.waitForTimeout(300);
+const line = await win.locator('.page[data-page-number="1"] .textLayer span:not(:empty)').nth(1).boundingBox();
+await stroke(win, [[line.x + 40, line.y + line.height / 2], [line.x + 90, line.y + line.height / 2 + 60]]);
+const moved = (await hlObjects(win, 0))[0];
+const selbarColour = await win.locator('.selbar button[title="Colour"]').isVisible();
+check('a text highlight can be selected but not dragged off its text', selbarColour && Math.abs(moved.left - back[0].left) < 0.01 && Math.abs(moved.top - back[0].top) < 0.01, JSON.stringify({ selbarColour, before: back[0], after: moved }));
+await win.keyboard.press('Delete');
+await win.waitForTimeout(200);
+check('Delete removes a selected text highlight', (await hlObjects(win, 0)).length === 0);
+check('no errors with saved text highlights', errors.length === 0, errors.slice(0, 3).join(' | '));
+await win.keyboard.press('Control+z');
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+await app.close();
+
+// A page turned by /Rotate 90 and a page with a crop box: the highlight must still sit on the text.
+const hlMixed = path.join(work, 'highlight-mixed.pdf');
+fs.copyFileSync(path.join(root, 'test-fixtures', 'mixed-pages.pdf'), hlMixed);
+({ app, win, errors } = await launch(hlMixed));
+await win.evaluate(() => window.__app.view.setScale('page-fit')); // the turned page is wide
+const sel3 = await selectText(win, 3, 0, 0, { vertical: true });
+await win.keyboard.press('h');
+await win.waitForTimeout(300);
+const sel4 = await selectText(win, 4, 0);
+await win.keyboard.press('h');
+await win.waitForTimeout(300);
+await win.screenshot({ path: path.join(out, '19-highlight-cropped-page.png') });
+await win.keyboard.press('Control+s');
+await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+check('no errors highlighting on rotated and cropped pages', errors.length === 0, errors.slice(0, 3).join(' | '));
+await app.close();
+{
+  const h = savedHighlights(await PDFDocument.load(fs.readFileSync(hlMixed)));
+  const r3 = h[2][0]?.boxes[0], r4 = h[3][0]?.boxes[0];
+  // Page 3: 'Rotated 90 page' at (50, 780), size 24, width 177. Page 4: 'Cropped page (cropbox 50,50)' at (60, 600), size 20, width 272.
+  check('highlights sit on the text of rotated and cropped pages', !!r3 && !!r4 && covers(r3, [50, 780, 24, 177]) && covers(r4, [60, 600, 20, 272]), JSON.stringify({ sel3, sel4, r3: r3?.map(Math.round), r4: r4?.map(Math.round) }));
+  fs.copyFileSync(hlFile, path.join(out, 'saved-highlight.pdf'));
+}
+
 // ---------------------------------------------------------------- pages: insert, delete, undo
 const pagesFile = path.join(work, 'insert.pdf');
 fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), pagesFile);

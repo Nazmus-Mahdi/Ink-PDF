@@ -2,6 +2,7 @@
 //
 // Saving adds standard PDF annotations, so any PDF reader shows them and can move or delete them:
 //   pen / highlighter    -> Ink annotation, vector appearance (highlighter uses a Multiply blend)
+//   highlight on text    -> Highlight annotation (QuadPoints per line), Multiply blend
 //   rectangle / ellipse  -> Square / Circle (Polygon or Ink when rotated), vector appearance
 //   line / arrow         -> Line annotation (arrow head as line ending), vector appearance
 //   triangle             -> Polygon annotation, vector appearance
@@ -12,6 +13,7 @@
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, PDFString, type PDFPage } from '@cantoo/pdf-lib';
 import { Ellipse, FabricImage, Path, Rect, Textbox, Triangle, util, type FabricObject } from 'fabric';
 import { apply, invert, mul, type Mat } from '../canvas/layer';
+import { highlightQuads } from '../canvas/textHighlight';
 
 const MARK = 'InkPDF';
 const DATA = 'InkPDFData';
@@ -138,6 +140,29 @@ async function buildAnnotation(doc: PDFDocument, page: PDFPage, o: FabricObject,
     [MARK]: true,
   };
   const opacity = o.opacity ?? 1;
+
+  // ---- highlight over selected text
+  if (o.kind === 'texthl' && o instanceof Path) {
+    const off = o.pathOffset;
+    // Corners TL, TR, BR, BL as the user sees the page, in user space.
+    const quads = highlightQuads(o.path as any[]).map(q => q.map(([x, y]) => apply(objM, x - off.x, y - off.y)));
+    const fill = parseColor(o.fill as string);
+    if (!quads.length || !fill) return null;
+    const box = pad(bounds(quads.flat()), 0.5);
+    const multiply = o.globalCompositeOperation === 'multiply';
+    const gs = ctx.obj({ Type: 'ExtGState', ca: opacity, CA: opacity, BM: multiply ? 'Multiply' : 'Normal' });
+    const content = `/GS0 gs ${rgbOp(fill, 'rg')} ${quads.map(q => polyOps(q, true).ops).join(' ')} f`;
+    return ctx.obj({
+      ...common,
+      Subtype: 'Highlight',
+      Rect: box.map(r3),
+      // Readers expect each box as top-left, top-right, bottom-left, bottom-right.
+      QuadPoints: quads.flatMap(([tl, tr, br, bl]) => [...tl, ...tr, ...bl, ...br]).map(r3),
+      C: fill.rgb.map(r3),
+      CA: opacity,
+      AP: { N: formXObject(doc, box, content, { ExtGState: { GS0: gs } }) },
+    });
+  }
 
   // ---- pen and highlighter
   if ((o.kind === 'ink' || o.kind === 'highlight') && o instanceof Path) {

@@ -20,6 +20,8 @@ import { equationDialog, graphDialog } from './ui/mathDialogs';
 import { closeMenu, showDialog, showMenu, toast, type MenuItem } from './ui/overlay';
 import { Rail } from './ui/rail';
 import { Sidebar } from './ui/sidebar';
+import { TextBar } from './ui/textBar';
+import { selectedTextRects } from './canvas/textHighlight';
 
 declare global {
   interface Window {
@@ -51,6 +53,7 @@ export class App {
   private ann!: Annotations;
   private rail!: Rail;
   private sidebar!: Sidebar;
+  private textBar!: TextBar;
   /** Set while the document is an infinite canvas. */
   private canvas: CanvasView | null = null;
   private el = {} as {
@@ -97,6 +100,7 @@ export class App {
       activate: t => this.useTool(t),
     });
     this.el.quick.append(...this.rail.quickButtons(['pen', 'highlighter', 'eraser']));
+    this.textBar = new TextBar(this.el.stage, this.el.container, () => !!this.doc && !this.canvas && !this.ann.annotating, c => void this.highlightText(c));
     this.wireViewer();
     this.wireAnnotations();
     this.wireWindow();
@@ -643,6 +647,15 @@ export class App {
     this.el.annotBtn.setAttribute('aria-pressed', String(on));
     this.el.annotBtn.title = on ? 'Finish annotating (Esc)' : 'Annotate (A)';
     if (!on) this.el.container.focus();
+    this.textBar.update();
+  }
+
+  /** Highlights the selected text (reading mode). Returns false when no page text is selected. */
+  async highlightText(color?: string) {
+    if (!this.doc || this.canvas) return false;
+    const n = await this.ann.highlightSelection(color);
+    this.textBar.hide();
+    return n > 0;
   }
 
   /** Annotate button and A key: full annotation mode with the rail, or finish annotating. */
@@ -869,7 +882,7 @@ export class App {
       ['Reading', [
         ['Ctrl+O', 'Open'], ['Ctrl+Shift+N', 'New PDF (pages or infinite canvas)'], ['Ctrl+S', 'Save'], ['Ctrl+Shift+S', 'Save a copy'], ['Ctrl+P', 'Print'],
         ['Ctrl+F · F3', 'Find · next match'], ['Ctrl + wheel · Ctrl+= / −', 'Zoom'], ['Ctrl+0', 'Fit to width'],
-        ['Page Up / Down · Home / End', 'Move through pages'], ['Ctrl+G', 'Go to page'],
+        ['Page Up / Down · Home / End', 'Move through pages'], ['Ctrl+G', 'Go to page'], ['H', 'Highlight selected text'],
       ]],
       ['Annotating', [
         ['A', 'Show or hide the tools'], ['V · L', 'Select · lasso'], ['P · H · E', 'Pen · highlighter · eraser'], ['S · T', 'Shapes · text'],
@@ -1058,6 +1071,8 @@ export class App {
       if ((k === 'delete' || k === 'backspace') && this.ann.selection.length) return run(() => this.ann.deleteSelection());
     }
     if (ctrl || e.altKey) return;
+    // H with text selected while reading highlights that text; otherwise it picks the highlighter.
+    if (k === 'h' && !this.ann.annotating && !this.canvas && selectedTextRects(window.getSelection()).size) return run(() => void this.highlightText());
     const tools: Record<string, ToolName> = { v: 'select', p: 'pen', h: 'highlighter', e: 'eraser', s: 'shape', t: 'text' };
     if (tools[k]) return run(() => {
       // P, H and E behave like the title-bar quick tools: no rail. Other tools bring the rail.
