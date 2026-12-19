@@ -15,6 +15,12 @@ export class Sidebar {
   private gen = 0;
   /** Right-click on a page thumbnail (page index, pointer position). */
   onPageMenu: ((i: number, x: number, y: number) => void) | null = null;
+  /** A thumbnail was dragged: move page `from` so that it ends up at index `to` (both 0-based). */
+  onMovePage: ((from: number, to: number) => void) | null = null;
+  private drag: { from: number; id: number; x: number; y: number; on: boolean; ins: number } | null = null;
+  private dropLine: HTMLDivElement | null = null;
+  private justDragged = false;
+  private scrollTimer = 0;
 
   constructor(private view: DocViewer) {
     this.el = h('aside', { class: 'sidebar', 'aria-label': 'Pages and outline' });
@@ -79,9 +85,11 @@ export class Sidebar {
         'data-i': String(i),
         'aria-label': `Page ${i + 1}`,
         onclick: () => {
+          if (this.justDragged) return;
           this.view.page = i + 1;
         },
       }, frame, h('span', { class: 'thumb-n' }, String(i + 1)));
+      b.addEventListener('pointerdown', e => this.dragStart(e, i));
       b.addEventListener('contextmenu', e => {
         e.preventDefault();
         this.onPageMenu?.(i, e.clientX, e.clientY);
@@ -90,8 +98,96 @@ export class Sidebar {
       list.append(b);
       this.io.observe(b);
     }
+    this.dropLine = h('div', { class: 'drop-line' });
+    this.dropLine.hidden = true;
+    list.append(this.dropLine);
+    list.addEventListener('pointermove', e => this.dragMove(e));
+    list.addEventListener('pointerup', e => this.dragEnd(e, true));
+    list.addEventListener('pointercancel', e => this.dragEnd(e, false));
+    list.addEventListener('lostpointercapture', e => this.dragEnd(e, false));
     this.body.append(list);
     this.markCurrent(this.view.page);
+  }
+
+  // ---------------------------------------------------------------- drag to reorder
+
+  private dragStart(e: PointerEvent, i: number) {
+    if (e.button !== 0 || this.view.pageCount < 2 || !this.onMovePage) return;
+    this.drag = { from: i, id: e.pointerId, x: e.clientX, y: e.clientY, on: false, ins: i };
+  }
+
+  private dragMove(e: PointerEvent) {
+    const d = this.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.on) {
+      // A small move is still a click.
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
+      d.on = true;
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      this.thumbs[d.from]?.classList.add('dragging');
+      this.el.classList.add('reordering');
+    }
+    e.preventDefault();
+    d.ins = this.insertionAt(e.clientY);
+    this.showDropLine(d.ins, d.from);
+    this.autoScroll(e.clientY);
+  }
+
+  private dragEnd(e: PointerEvent, drop: boolean) {
+    const d = this.drag;
+    if (!d || e.pointerId !== d.id) return;
+    this.drag = null;
+    clearInterval(this.scrollTimer);
+    if (!d.on) return;
+    this.thumbs[d.from]?.classList.remove('dragging');
+    this.el.classList.remove('reordering');
+    if (this.dropLine) this.dropLine.hidden = true;
+    // The click that follows the release must not jump to the dragged page.
+    this.justDragged = true;
+    setTimeout(() => (this.justDragged = false));
+    const to = d.ins > d.from ? d.ins - 1 : d.ins;
+    if (drop && to !== d.from) this.onMovePage?.(d.from, to);
+  }
+
+  /** The gap the pointer is over: 0 is before the first page, pageCount after the last. */
+  private insertionAt(y: number) {
+    for (let i = 0; i < this.thumbs.length; i++) {
+      const r = this.thumbs[i].getBoundingClientRect();
+      if (y < r.top + r.height / 2) return i;
+    }
+    return this.thumbs.length;
+  }
+
+  private showDropLine(ins: number, from: number) {
+    const line = this.dropLine;
+    if (!line) return;
+    if (ins === from || ins === from + 1) {
+      line.hidden = true;
+      return;
+    }
+    const list = line.parentElement!;
+    const lr = list.getBoundingClientRect();
+    const before = this.thumbs[ins - 1]?.getBoundingClientRect();
+    const after = this.thumbs[ins]?.getBoundingClientRect();
+    const y = before && after ? (before.bottom + after.top) / 2 : after ? after.top - 2 : before!.bottom + 2;
+    line.style.transform = `translateY(${Math.round(y - lr.top - 1)}px)`;
+    line.hidden = false;
+  }
+
+  /** Scrolls the page list while dragging near its top or bottom edge. */
+  private autoScroll(y: number) {
+    clearInterval(this.scrollTimer);
+    const r = this.body.getBoundingClientRect();
+    const edge = 36;
+    const v = y < r.top + edge ? -1 : y > r.bottom - edge ? 1 : 0;
+    if (!v) return;
+    this.scrollTimer = setInterval(() => {
+      this.body.scrollBy(0, v * 12);
+      const d = this.drag;
+      if (!d?.on) return clearInterval(this.scrollTimer);
+      d.ins = this.insertionAt(y);
+      this.showDropLine(d.ins, d.from);
+    }, 30) as unknown as number;
   }
 
   private async renderThumb(i: number, gen: number) {

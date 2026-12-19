@@ -15,6 +15,7 @@ import { CELL, displayedSize, drawTemplate, insertPage, makePagesPdf, setUserUni
 import { insertPageDialog, newDocDialog } from './ui/pageDialogs';
 import { pdfjsLib } from './pdf/pdfjs';
 import { DocViewer } from './pdf/viewer';
+import { movePage as movePageInDoc } from './pdf/templates';
 import { clear, h, icon } from './ui/dom';
 import { equationDialog, graphDialog } from './ui/mathDialogs';
 import { closeMenu, showDialog, showMenu, toast, type MenuItem } from './ui/overlay';
@@ -88,6 +89,7 @@ export class App {
     this.sidebar = new Sidebar(this.view);
     this.el.stage.before(this.sidebar.el);
     this.sidebar.onPageMenu = (i, x, y) => this.pageMenu(i + 1, x, y);
+    this.sidebar.onMovePage = (from, to) => void this.movePage(from + 1, to + 1);
     this.rail = new Rail(this.el.stage, this.ann, {
       equation: () => void this.insertEquation(),
       graph: () => void this.insertGraph(),
@@ -481,6 +483,15 @@ export class App {
     await this.changePages(doc => doc.removePage(i0), i => (i === i0 ? null : i > i0 ? i - 1 : i), Math.min(i0, this.view.pageCount - 2), `Page ${page} deleted`);
   }
 
+  /** Moves page `page` (1-based) so that it becomes page `to`. Its annotations move with it. */
+  async movePage(page: number, to: number) {
+    if (!this.doc || this.canvas || this.busy) return;
+    const n = this.view.pageCount;
+    const a = page - 1, b = Math.max(0, Math.min(n - 1, to - 1));
+    if (a < 0 || a >= n || a === b) return;
+    await this.changePages(doc => movePageInDoc(doc, a, b), i => (i === a ? b : a < b && i > a && i <= b ? i - 1 : b < a && i >= b && i < a ? i + 1 : i), b, `Page ${page} moved to ${b + 1}`);
+  }
+
   /**
    * Edits the page list of the base document, moves annotations with their pages and reloads.
    * The change is part of the next save; a toast offers to undo it.
@@ -534,6 +545,9 @@ export class App {
     showMenu({ x, y }, [
       { label: 'Insert page before…', icon: 'pageAdd', action: () => void this.insertPageFlow(page, 'before') },
       { label: 'Insert page after…', icon: 'pageAdd', action: () => void this.insertPageFlow(page, 'after') },
+      { separator: true },
+      { label: 'Move page up', icon: 'chevronUp', disabled: page <= 1, action: () => void this.movePage(page, page - 1) },
+      { label: 'Move page down', icon: 'chevronDown', disabled: page >= this.view.pageCount, action: () => void this.movePage(page, page + 1) },
       { separator: true },
       { label: 'Delete page', icon: 'pageRemove', disabled: this.view.pageCount <= 1, action: () => void this.deletePage(page) },
     ]);

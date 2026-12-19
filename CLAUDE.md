@@ -38,10 +38,11 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 - Untitled documents have `doc.path === ''`; Save goes to Save As (main resolves a bare name into Documents). New PDF in a window that has a document opens a new window (`win:new` carries the spec; `app:initial` returns it as `newDoc`).
 - Quick tools (title bar, P/H/E) set `rail.quiet`, so the rail stays hidden; their flyout is anchored under the button (`from-top`).
 - Title bar is a 3-column grid; media queries drop the Annotate word (<1120px), fit/rotate (<960px), quick tools (<760px).
+- Page moves also go through `App.changePages`, using `movePage` in `templates.ts`, not pdf-lib's `removePage` (which deletes the page object). It copies inherited Resources/MediaBox/CropBox/Rotate onto the page first, so pages from nested page trees keep their look. Sidebar drag: `Sidebar.onMovePage`.
 
 ## Known gaps / improvement ideas
 
 - Text, equations and graphs are images in other readers (could emit `/FreeText` for plain text).
 - Encrypted PDFs are saved unencrypted.
-- No Read Aloud, no page reorder (insert/delete exist), no form-field editing beyond filling.
+- No Read Aloud, no form-field editing beyond filling.
 - Installer is unsigned.

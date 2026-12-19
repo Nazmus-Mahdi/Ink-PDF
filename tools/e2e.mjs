@@ -335,6 +335,111 @@ const payload = data instanceof PDFRawStream ? JSON.parse(new TextDecoder().deco
 check('saved file keeps the editable data', !!payload && Object.values(payload.pages).flat().length === totalBefore);
 const text = (await import('node:child_process')).execSync; void text;
 
+// ---------------------------------------------------------------- reorder pages: drag a thumbnail
+{
+  const file = path.join(work, 'reorder.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), file);
+  // Page order as the reader shows it: the first words of each page's text.
+  const order = async w => w.evaluate(async () => {
+    const doc = window.__app.view.doc;
+    const out = [];
+    for (let i = 1; i <= doc.numPages; i++) out.push((await (await doc.getPage(i)).getTextContent()).items[0].str.replace('Fixture page ', ''));
+    return out.join('');
+  });
+  const fileOrder = async f => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(f)), verbosity: 0 });
+    const d = await task.promise;
+    const out = [];
+    for (let i = 1; i <= d.numPages; i++) out.push((await (await d.getPage(i)).getTextContent()).items[0].str.replace('Fixture page ', ''));
+    await task.destroy();
+    return out.join('');
+  };
+  let { app, win, errors } = await launch(file);
+  // One stroke on page 1, two on page 2: the counts show where each page's annotations went.
+  await win.keyboard.press('p');
+  let pb = await pageBox(win, 1);
+  await stroke(win, [[pb.x + 100, pb.y + 300], [pb.x + 200, pb.y + 340]]);
+  await win.evaluate(() => { window.__app.view.page = 2; });
+  await win.waitForTimeout(600);
+  pb = await pageBox(win, 2);
+  await stroke(win, [[pb.x + 100, pb.y + 300], [pb.x + 200, pb.y + 340]]);
+  await stroke(win, [[pb.x + 100, pb.y + 400], [pb.x + 200, pb.y + 440]]);
+  await win.keyboard.press('Escape');
+  await win.locator('button[title="Pages and contents"]').click();
+  await win.waitForTimeout(800);
+  // Drag the first thumbnail below the third.
+  const t0 = await win.locator('.thumb').nth(0).boundingBox(), t2 = await win.locator('.thumb').nth(2).boundingBox();
+  await win.mouse.move(t0.x + t0.width / 2, t0.y + t0.height / 2);
+  await win.mouse.down();
+  await win.mouse.move(t0.x + t0.width / 2, t0.y + t0.height / 2 + 20, { steps: 4 });
+  await win.mouse.move(t2.x + t2.width / 2, t2.y + t2.height * 0.8, { steps: 12 });
+  await win.waitForTimeout(150);
+  const line = await win.locator('.drop-line').isVisible();
+  await win.screenshot({ path: path.join(out, '20-drag-page.png') });
+  await win.mouse.up();
+  await win.waitForFunction(() => /moved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 10000 });
+  await win.waitForTimeout(400);
+  const o1 = await order(win), c1 = await counts(win);
+  const thumbN = await win.locator('.thumb.on .thumb-n').textContent();
+  check('dragging a page thumbnail moves the page, with a drop line while dragging', line && o1 === '23145' && thumbN === '3', `${o1}, now on thumb ${thumbN}`);
+  check('annotations move with the dragged pages', JSON.stringify(c1) === JSON.stringify({ 0: 2, 2: 1 }), JSON.stringify(c1));
+  await win.screenshot({ path: path.join(out, '21-page-moved.png') });
+  await win.locator('#toast button:has-text("Undo")').click();
+  await win.waitForTimeout(1200);
+  check('undo puts the page and its annotations back', (await order(win)) === '12345' && JSON.stringify(await counts(win)) === JSON.stringify({ 0: 1, 1: 2 }), `${await order(win)} ${JSON.stringify(await counts(win))}`);
+  // A short click is still a click: it goes to the page and moves nothing.
+  await win.locator('.thumb').nth(3).click();
+  await win.waitForTimeout(500);
+  check('clicking a thumbnail still just goes to that page', (await win.evaluate(() => window.__app.view.page)) === 4 && (await order(win)) === '12345');
+  // Right-click menu: Move page down, then the last page up.
+  await win.locator('.thumb').nth(0).click({ button: 'right' });
+  await win.locator('.menu .item', { hasText: 'Move page down' }).click();
+  await win.waitForFunction(() => /moved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 10000 });
+  await win.waitForTimeout(600);
+  const upDisabled = await (async () => {
+    await win.locator('.thumb').nth(0).click({ button: 'right' });
+    const d = await win.locator('.menu .item', { hasText: 'Move page up' }).evaluate(el => el.disabled || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled'));
+    await win.keyboard.press('Escape');
+    return d;
+  })();
+  await win.locator('.thumb').nth(4).click({ button: 'right' });
+  await win.locator('.menu .item', { hasText: 'Move page up' }).click();
+  await win.waitForFunction(() => window.__app.view.page === 4 && /moved/.test(document.getElementById('toast')?.textContent ?? ''), null, { timeout: 10000 });
+  await win.waitForTimeout(600);
+  const o2 = await order(win), c2 = await counts(win);
+  check('Move page up / down in the page menu', o2 === '21354' && upDisabled && JSON.stringify(c2) === JSON.stringify({ 0: 2, 1: 1 }), `${o2} ${JSON.stringify(c2)} first-page up disabled: ${upDisabled}`);
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  check('no errors reordering pages', errors.length === 0, errors.slice(0, 3).join(' | '));
+  await app.close();
+  const d = await PDFDocument.load(fs.readFileSync(file));
+  const ann = d.getPages().map(p => p.node.Annots()?.size() ?? 0).join();
+  check('saved file has the new page order and annotations on the right pages', (await fileOrder(file)) === '21354' && ann === '2,1,0,0,0', `${await fileOrder(file)} annots=${ann}`);
+  ({ app, win, errors } = await launch(file));
+  check('reopened file keeps the order and annotations', (await order(win)) === '21354' && JSON.stringify(await counts(win)) === JSON.stringify({ 0: 2, 1: 1 }), JSON.stringify(await counts(win)));
+  await app.close();
+
+  // A page turned by /Rotate and a cropped page keep their look when moved.
+  const mfile = path.join(work, 'reorder-mixed.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'mixed-pages.pdf'), mfile);
+  ({ app, win, errors } = await launch(mfile));
+  await win.locator('button[title="Pages and contents"]').click();
+  await win.waitForTimeout(800);
+  for (const n of [2, 1]) { // page 3 (turned) up twice, to the front
+    await win.locator('.thumb').nth(n).click({ button: 'right' });
+    await win.locator('.menu .item', { hasText: 'Move page up' }).click();
+    await win.waitForFunction(k => window.__app.view.page === k, n, { timeout: 10000 });
+    await win.waitForTimeout(500);
+  }
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  await app.close();
+  const md = await PDFDocument.load(fs.readFileSync(mfile));
+  const looks = md.getPages().map(p => `${p.getRotation().angle}/${Math.round(p.getCropBox().x)}`).join(' ');
+  check('moved pages keep their rotation and crop box', looks === '90/0 0/0 0/0 0/50' && errors.length === 0, looks);
+}
+
 // ---------------------------------------------------------------- session 2: reopen
 ({ app, win, errors } = await launch(five));
 await win.waitForTimeout(800);

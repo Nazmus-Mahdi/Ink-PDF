@@ -30,6 +30,7 @@ PDFs you open in Edge from the web are not affected.
 | Open a PDF | Ctrl+O, drag a file onto the window, or pick from Recent |
 | New PDF | **New PDF** on the start screen, More → New PDF, or Ctrl+Shift+N. Pick **Pages** (A4, Letter, A5, Legal; portrait or landscape; blank, lined, grid or dotted; up to 500 pages) or **Infinite canvas** (blank, dotted or grid) |
 | Add or remove pages | More → Insert page… / Delete this page, or right-click a page in the sidebar. The new page matches the current page's size unless you pick another. A toast offers Undo |
+| Reorder pages | Open the sidebar and drag a page thumbnail to its new place (a blue line shows where it lands), or right-click it → Move page up / down. Annotations move with their page. A toast offers Undo |
 | Find text | Ctrl+F, then Enter / Shift+Enter or F3 |
 | Zoom | Ctrl+wheel, Ctrl+= / Ctrl+-, Ctrl+0 to reset, or the zoom menu |
 | Fit page / fit width | The ↕ / ↔ button (it shows what it will do next) |
@@ -81,7 +82,7 @@ Touch: one finger scrolls, pen and mouse draw. Space or the middle mouse button 
 - Text boxes, equations, graphs and images are saved as image stamps. Other readers show them sharp (600 dpi; pictures keep their own resolution if it is lower) but cannot edit their text.
 - If you change an Ink PDF annotation in another app, Ink PDF restores its own copy the next time you save in Ink PDF.
 - Password-protected PDFs open, but are saved without the password.
-- There is no Read Aloud. Pages cannot be reordered yet (insert and delete work).
+- There is no Read Aloud.
 - Very large canvas drawings (over about 5 m a side) use the PDF UserUnit setting; a few old readers ignore it and show them smaller.
 
 ## 5. Build from source
