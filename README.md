@@ -29,6 +29,7 @@ PDFs you open in Edge from the web are not affected.
 |---|---|
 | Open a PDF | Ctrl+O, drag a file onto the window, or pick from Recent |
 | Several PDFs in one window | When a PDF is open, the next one opens in a new tab (Open, New PDF, drag and drop, or a PDF opened from Explorer). Click a tab or press Ctrl+Tab / Ctrl+Shift+Tab to switch. Ctrl+W or the × closes a tab and asks first if it has unsaved changes. Middle-click or right-click a tab for more. The tab bar shows only while two or more PDFs are open |
+| Split view | Ctrl+\ or More → Split view shows the same PDF again on the right, so a figure, a table or the references stay in view while you read on the left. Each side scrolls on its own. The right side shows your annotations and follows your changes, but you draw and edit on the left. Ctrl+\ again closes it |
 | New PDF | **New PDF** on the start screen, More → New PDF, or Ctrl+Shift+N. Pick **Pages** (A4, Letter, A5, Legal; portrait or landscape; blank, lined, grid or dotted; up to 500 pages) or **Infinite canvas** (blank, dotted or grid) |
 | Add or remove pages | More → Insert page… / Delete this page, or right-click a page in the sidebar. The new page matches the current page's size unless you pick another. A toast offers Undo |
 | Reorder pages | Open the sidebar and drag a page thumbnail to its new place (a blue line shows where it lands), or right-click it → Move page up / down. Annotations move with their page. A toast offers Undo |
