@@ -78,7 +78,8 @@ Touch: one finger scrolls, pen and mouse draw. Space or the middle mouse button 
 
 ## 4. Limits
 
-- Text boxes, equations, graphs and images are saved as image stamps. Other readers show them sharp (600 dpi; pictures keep their own resolution if it is lower) but cannot edit their text.
+- Text boxes are saved as real text (PDF text-box comments), so other readers show them and can select, copy and edit the text. Other readers draw them in Helvetica, so lines can look a little narrower than in Ink PDF. Text that Helvetica can't show (for example Bangla, Greek or emoji) is drawn as a sharp picture inside the text box; the text itself is still there to copy.
+- Equations, graphs and images are saved as image stamps. Other readers show them sharp (600 dpi; pictures keep their own resolution if it is lower) but cannot edit them.
 - If you change an Ink PDF annotation in another app, Ink PDF restores its own copy the next time you save in Ink PDF.
 - Password-protected PDFs open, but are saved without the password.
 - There is no Read Aloud. Pages cannot be reordered yet (insert and delete work).

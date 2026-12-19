@@ -356,6 +356,159 @@ const saved2 = await PDFDocument.load(fs.readFileSync(five));
 const n2 = saved2.getPages().reduce((s, p) => s + (p.node.Annots()?.size() ?? 0), 0);
 check('saving again does not duplicate annotations', n2 === totalBefore + 1, `${n2} annotations`);
 
+// ---------------------------------------------------------------- text boxes are saved as real text
+{
+  const tbFile = path.join(work, 'text-boxes.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), tbFile);
+  ({ app, win, errors } = await launch(tbFile));
+  b = await pageBox(win, 1);
+  const typeBox = async (x, y, lines) => {
+    await win.keyboard.press('t');
+    await win.mouse.click(b.x + x, b.y + y);
+    for (let i = 0; i < lines.length; i++) {
+      if (i) await win.keyboard.press('Enter');
+      await win.keyboard.type(lines[i]);
+    }
+    await win.keyboard.press('Escape');
+    await win.waitForTimeout(150);
+  };
+  await typeBox(100, 220, ['Real text, café 42']);
+  await typeBox(100, 330, ['Line one', 'Line two']);
+  await typeBox(100, 450, ['বাংলা লেখা']);
+  await typeBox(380, 560, ['Turned text']);
+  // Turn the last box by 30° and make it bigger, as a user can with its handles.
+  await win.evaluate(() => {
+    const t = window.__app.ann.layers.get(0).canvas.getObjects().filter(o => o.kind === 'text').at(-1);
+    t.rotate(30);
+    t.set({ scaleX: 1.5, scaleY: 1.5 });
+    t.setCoords();
+    window.__app.ann.layers.get(0).canvas.fire('object:modified', { target: t });
+  });
+  await win.keyboard.press('v');
+  // Where each box's first line is on the page, in PDF points (y up), as the app lays it out.
+  const expect = await win.evaluate(async () => {
+    const t = await window.__app.ann.baseTransform(0); // user -> scene
+    const det = t[0] * t[3] - t[1] * t[2];
+    const inv = [t[3] / det, -t[1] / det, -t[2] / det, t[0] / det, (t[2] * t[5] - t[3] * t[4]) / det, (t[1] * t[4] - t[0] * t[5]) / det];
+    const toUser = (x, y) => [inv[0] * x + inv[2] * y + inv[4], inv[1] * x + inv[3] * y + inv[5]];
+    const k = Math.sqrt(Math.abs(det)); // scene units per point
+    return window.__app.ann.layers.get(0).canvas.getObjects().filter(o => o.kind === 'text').map(o => {
+      const m = o.calcTransformMatrix();
+      const loc = (x, y) => toUser(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+      const top = o._getTopOffset(), left = o._getLeftOffset();
+      const h0 = o.getHeightOfLine(0);
+      return { text: o.text, angle: o.angle, left: loc(left, top)[0], top: loc(left, top)[1], bottom: loc(left, top + h0)[1], width: o.getLineWidth(0) * (o.scaleX ?? 1) / k };
+    });
+  });
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 });
+  check('no errors while saving text boxes', errors.length === 0, errors.slice(0, 3).join(' | '));
+  await app.close();
+
+  const tdoc = await PDFDocument.load(fs.readFileSync(tbFile));
+  const annots = tdoc.getPages()[0].node.Annots();
+  const found = [];
+  for (let i = 0; i < (annots?.size() ?? 0); i++) {
+    const d = annots.lookup(i);
+    if (!(d instanceof PDFDict) || !d.has(PDFName.of('InkPDF'))) continue;
+    const ap = d.lookup(PDFName.of('AP')).lookup(PDFName.of('N'));
+    const content = new TextDecoder('latin1').decode(decodePDFRawStream(ap).decode());
+    found.push({
+      subtype: d.get(PDFName.of('Subtype')).toString(),
+      contents: d.lookup(PDFName.of('Contents'))?.decodeText?.() ?? null,
+      da: d.lookup(PDFName.of('DA'))?.decodeText?.() ?? '',
+      vector: /\bTj\b/.test(content) && !/\bDo\b/.test(content),
+      picture: /\bDo\b/.test(content),
+    });
+  }
+  const want = ['Real text, café 42', 'Line one\nLine two', 'বাংলা লেখা', 'Turned text'];
+  check('each text box is saved as a FreeText annotation holding its text',
+    found.length === 4 && found.every(f => f.subtype === '/FreeText' && /\/Helv [\d.]+ Tf/.test(f.da)) && want.every(w => found.some(f => f.contents === w)),
+    JSON.stringify(found.map(f => [f.subtype, f.contents])));
+  const byText = w => found.find(f => f.contents === w);
+  check('Latin text is drawn as real text; text Helvetica can’t show keeps a picture',
+    byText(want[0])?.vector && byText(want[1])?.vector && byText(want[3])?.vector && byText(want[2])?.picture,
+    JSON.stringify(found.map(f => [f.contents, f.vector ? 'text' : f.picture ? 'picture' : '?'])));
+
+  // Draw the page the way another reader would (pdf.js with annotations) and find the dark text pixels.
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(tbFile)), disableFontFace: true, verbosity: 0 }).promise;
+  const pg = await pdf.getPage(1);
+  const S = 3;
+  const vp = pg.getViewport({ scale: S });
+  const cnv = createCanvas(Math.ceil(vp.width), Math.ceil(vp.height));
+  await pg.render({ canvas: cnv, canvasContext: cnv.getContext('2d'), viewport: vp, annotationMode: pdfjs.AnnotationMode.ENABLE }).promise;
+  const img = cnv.getContext('2d').getImageData(0, 0, cnv.width, cnv.height);
+  // The same page without annotations, so only the text boxes' pixels count.
+  const cnv0 = createCanvas(cnv.width, cnv.height);
+  await pg.render({ canvas: cnv0, canvasContext: cnv0.getContext('2d'), viewport: vp, annotationMode: pdfjs.AnnotationMode.DISABLE }).promise;
+  const img0 = cnv0.getContext('2d').getImageData(0, 0, cnv.width, cnv.height);
+  fs.writeFileSync(path.join(out, '26-text-boxes-other-reader.png'), await cnv.encode('png'));
+  const [, , , pageTop] = pg.view;
+  // Dark pixels inside a box given in PDF points.
+  const ink = (x0, y0, x1, y1) => {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, n = 0;
+    for (let py = Math.max(0, Math.floor((pageTop - y1) * S)); py < Math.min(img.height, Math.ceil((pageTop - y0) * S)); py++) {
+      for (let px = Math.max(0, Math.floor(x0 * S)); px < Math.min(img.width, Math.ceil(x1 * S)); px++) {
+        const o = (py * img.width + px) * 4;
+        const d = Math.abs(img.data[o] - img0.data[o]) + Math.abs(img.data[o + 1] - img0.data[o + 1]) + Math.abs(img.data[o + 2] - img0.data[o + 2]);
+        if (d > 150) {
+          n++;
+          minX = Math.min(minX, px); maxX = Math.max(maxX, px); minY = Math.min(minY, py); maxY = Math.max(maxY, py);
+        }
+      }
+    }
+    return { n, left: minX / S, right: (maxX + 1) / S, top: pageTop - minY / S, bottom: pageTop - (maxY + 1) / S };
+  };
+  const pos = expect.filter(e => !e.angle && e.text !== want[2]).map(e => {
+    const got = ink(e.left - 30, e.bottom - 30, e.left + e.width + 60, e.top + 30);
+    return { text: e.text, n: got.n, dx: +(got.left - e.left).toFixed(1), dTop: +(e.top - got.top).toFixed(1), dBottom: +(got.bottom - e.bottom).toFixed(1), w: +((got.right - got.left) / e.width).toFixed(2) };
+  });
+  check('another reader shows the text where the app shows it, about the same size',
+    pos.length === 2 && pos.every(p => p.n > 50 && Math.abs(p.dx) < 2 && p.dTop > -1 && p.dTop < 8 && p.w > 0.8 && p.w <= 1.02),
+    JSON.stringify(pos));
+  const turned = expect.find(e => e.angle);
+  check('a turned, enlarged text box is drawn turned', turned && ink(turned.left - 10, turned.top - 120, turned.left + 220, turned.top + 10).n > 50, JSON.stringify(turned));
+  await pdf.loadingTask.destroy();
+
+  // Reopen: the boxes come back as editable text (once each), and the file is not marked edited.
+  ({ app, win, errors } = await launch(tbFile));
+  const back = await win.evaluate(() => (window.__app.ann.snapshot().get(0) ?? []).map(s => JSON.parse(s)).filter(o => o.kind === 'text').map(o => o.text));
+  const drawn = await win.locator('.page[data-page-number="1"] .annotationLayer section').count();
+  await win.screenshot({ path: path.join(out, '27-text-boxes-reopened.png') });
+  check('reopened, the text boxes are editable again, with no second copy', want.every(w => back.includes(w)) && back.length === 4 && drawn === 0, `${back.join(' | ')}; reader copies: ${drawn}`);
+  await app.close();
+
+  // A file saved by an older Ink PDF (text boxes as picture stamps) still opens with editable text boxes.
+  const oldDoc = await PDFDocument.load(fs.readFileSync(tbFile));
+  const ctx = oldDoc.context;
+  const p1 = oldDoc.getPages()[0];
+  const list = p1.node.Annots();
+  for (let i = 0; i < list.size(); i++) {
+    const d = list.lookup(i);
+    if (d instanceof PDFDict && d.get(PDFName.of('Subtype'))?.toString() === '/FreeText') {
+      for (const key of ['Contents', 'DA', 'DS', 'RC', 'Q', 'BS']) d.delete(PDFName.of(key));
+      d.set(PDFName.of('Subtype'), PDFName.of('Stamp'));
+      d.set(PDFName.of('Name'), PDFName.of('TextNote'));
+    }
+  }
+  // Older versions also stored the editable data one byte per character (pdf-lib's string handling).
+  const dataRef = oldDoc.catalog.get(PDFName.of('InkPDFData'));
+  const json = new TextDecoder().decode(decodePDFRawStream(oldDoc.catalog.lookup(PDFName.of('InkPDFData'))).decode());
+  ctx.assign(dataRef, ctx.flateStream(json));
+  const oldFile = path.join(work, 'old-text-boxes.pdf');
+  fs.writeFileSync(oldFile, await oldDoc.save({ useObjectStreams: false }));
+  ({ app, win, errors } = await launch(oldFile));
+  const oldBack = await win.evaluate(() => (window.__app.ann.snapshot().get(0) ?? []).map(s => JSON.parse(s)).filter(o => o.kind === 'text').map(o => o.text));
+  const oldDrawn = await win.locator('.page[data-page-number="1"] .annotationLayer section').count();
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => !document.querySelector('.docstate').classList.contains('on'), null, { timeout: 15000 }).catch(() => {});
+  // Its Bangla box was already damaged by the older version (high bytes dropped); the rest must be exact.
+  check('a file with old picture-style text boxes opens with them editable', [want[0], want[1], want[3]].every(w => oldBack.includes(w)) && oldBack.length === 4 && oldDrawn === 0 && errors.length === 0, `${oldBack.join(' | ')}; reader copies: ${oldDrawn}`);
+  await app.close();
+}
+
 // ---------------------------------------------------------------- mixed page sizes, rotation, crop box
 ({ app, win, errors } = await launch(mixed));
 await win.keyboard.press('p');

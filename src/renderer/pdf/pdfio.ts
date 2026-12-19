@@ -5,12 +5,15 @@
 //   rectangle / ellipse  -> Square / Circle (Polygon or Ink when rotated), vector appearance
 //   line / arrow         -> Line annotation (arrow head as line ending), vector appearance
 //   triangle             -> Polygon annotation, vector appearance
-//   text, equation, graph, image -> Stamp annotation with a 600 dpi image appearance
+//   text box             -> FreeText annotation with real text (Helvetica); other readers can select,
+//                           copy and edit it. Text Helvetica can't show uses a 600 dpi image appearance.
+//   equation, graph, image -> Stamp annotation with a 600 dpi image appearance
 // Every annotation written by this app carries a private /InkPDF key, and the catalog holds
 // /InkPDFData: the full editable objects. On open, those annotations are removed again and
 // the objects are restored as editable items. Annotations from other apps are never touched.
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, PDFString, type PDFPage } from '@cantoo/pdf-lib';
 import { Ellipse, FabricImage, Path, Rect, Textbox, Triangle, util, type FabricObject } from 'fabric';
+import { PDFHexString, StandardFonts, type PDFFont } from '@cantoo/pdf-lib';
 import { apply, invert, mul, type Mat } from '../canvas/layer';
 
 const MARK = 'InkPDF';
@@ -53,7 +56,7 @@ export async function readInk(bytes: Uint8Array, password?: string): Promise<Ink
   let canvas: CanvasMeta | undefined;
   if (raw instanceof PDFRawStream) {
     try {
-      const json = JSON.parse(new TextDecoder().decode(decodePDFRawStream(raw).decode()));
+      const json = JSON.parse(decodeData(decodePDFRawStream(raw).decode()));
       if (json && typeof json.pages === 'object') pages = json.pages;
       if (json?.canvas && typeof json.canvas === 'object') canvas = json.canvas;
     } catch {
@@ -81,6 +84,18 @@ export async function readInk(bytes: Uint8Array, password?: string): Promise<Ink
   doc.catalog.delete(PDFName.of(DATA));
   const base = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
   return { base, pages, found, canvas };
+}
+
+/**
+ * The editable data is UTF-8. Older versions stored one byte per character (é became byte E9, and
+ * characters past U+00FF lost their high byte), so data that isn't valid UTF-8 is read as Latin-1.
+ */
+function decodeData(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('latin1').decode(bytes);
+  }
 }
 
 export interface WriteInput {
@@ -117,7 +132,8 @@ export async function writeInk({ base, pages, transforms, password, onProgress, 
   }
   if (Object.keys(stored).length || meta) {
     const payload = JSON.stringify({ v: 1, app: 'Ink PDF', pages: stored, ...meta });
-    doc.catalog.set(PDFName.of(DATA), doc.context.register(doc.context.flateStream(payload)));
+    // As UTF-8 bytes: given a string, pdf-lib keeps only the low byte of each character.
+    doc.catalog.set(PDFName.of(DATA), doc.context.register(doc.context.flateStream(new TextEncoder().encode(payload))));
   }
   return doc.save({ useObjectStreams: false, updateFieldAppearances: false });
 }
@@ -245,38 +261,133 @@ async function buildAnnotation(doc: PDFDocument, page: PDFPage, o: FabricObject,
     });
   }
 
-  // ---- text, equations, graphs, images: image appearance
-  if (o instanceof Textbox || o instanceof FabricImage) {
-    if (o instanceof Textbox && !o.text?.trim()) return null;
-    const r = o.getBoundingRect();
-    // Bitmap pictures are not upsampled past their own pixels: that only makes the file bigger.
-    // Equations and graphs are SVG, so they redraw sharp at any size.
-    const vector = (o as any).kind === 'equation' || (o as any).kind === 'graph';
-    const native = o instanceof FabricImage && !vector ? Math.max(1, 1 / Math.min(Math.abs(o.scaleX || 1), Math.abs(o.scaleY || 1))) : Infinity;
-    const k = Math.min(RASTER, native, Math.sqrt(MAX_RASTER_PX / Math.max(1, r.width * r.height)));
-    const el = o.toCanvasElement({ multiplier: k, enableRetinaScaling: false } as any);
-    const blob = await new Promise<Blob | null>(res => el.toBlob(res, 'image/png'));
-    if (!blob) return null;
-    const img = await doc.embedPng(new Uint8Array(await blob.arrayBuffer()));
-    const w = el.width / k, h = el.height / k;
-    const c = o.getCenterPoint();
-    // Unit square (image space, y up) -> scene rectangle -> user space
-    const m = mul(toUser, [w, 0, 0, -h, c.x - w / 2, c.y + h / 2]);
-    const corners: Pt[] = [apply(m, 0, 0), apply(m, 1, 0), apply(m, 0, 1), apply(m, 1, 1)];
-    const box = pad(bounds(corners), 0.5);
-    const gs = ctx.obj({ Type: 'ExtGState', ca: opacity, CA: opacity });
-    const content = `q /GS0 gs ${m.map(r4).join(' ')} cm /Im0 Do Q`;
+  // ---- text boxes: real text
+  if (o instanceof Textbox) {
+    if (!o.text?.trim()) return null;
+    return buildFreeText(doc, o, objM, common, opacity, () => imageAppearance(doc, o, toUser, opacity));
+  }
+
+  // ---- equations, graphs, images: image appearance
+  if (o instanceof FabricImage) {
+    const ap = await imageAppearance(doc, o, toUser, opacity);
+    if (!ap) return null;
     return ctx.obj({
       ...common,
       Subtype: 'Stamp',
-      Name: o.kind === 'text' ? 'TextNote' : 'Image',
-      Rect: box.map(r3),
-      // No /Contents: readers would show a comment icon. The editable text lives in /InkPDFData.
+      Name: 'Image',
+      Rect: ap.box.map(r3),
+      // No /Contents: readers would show a comment icon. The editable object lives in /InkPDFData.
       CA: opacity,
-      AP: { N: formXObject(doc, box, content, { XObject: { Im0: img.ref }, ExtGState: { GS0: gs } }) },
+      AP: { N: ap.ref },
     });
   }
   return null;
+}
+
+/** The object drawn as a 600 dpi picture (or its own resolution, if lower), as an appearance stream. */
+async function imageAppearance(doc: PDFDocument, o: FabricObject, toUser: Mat, opacity: number): Promise<{ ref: PDFRef; box: number[] } | null> {
+  const r = o.getBoundingRect();
+  // Bitmap pictures are not upsampled past their own pixels: that only makes the file bigger.
+  // Equations and graphs are SVG, so they redraw sharp at any size.
+  const vector = o.kind === 'equation' || o.kind === 'graph';
+  const native = o instanceof FabricImage && !vector ? Math.max(1, 1 / Math.min(Math.abs(o.scaleX || 1), Math.abs(o.scaleY || 1))) : Infinity;
+  const k = Math.min(RASTER, native, Math.sqrt(MAX_RASTER_PX / Math.max(1, r.width * r.height)));
+  const el = o.toCanvasElement({ multiplier: k, enableRetinaScaling: false } as any);
+  const blob = await new Promise<Blob | null>(res => el.toBlob(res, 'image/png'));
+  if (!blob) return null;
+  const img = await doc.embedPng(new Uint8Array(await blob.arrayBuffer()));
+  const w = el.width / k, h = el.height / k;
+  const c = o.getCenterPoint();
+  // Unit square (image space, y up) -> scene rectangle -> user space
+  const m = mul(toUser, [w, 0, 0, -h, c.x - w / 2, c.y + h / 2]);
+  const corners: Pt[] = [apply(m, 0, 0), apply(m, 1, 0), apply(m, 0, 1), apply(m, 1, 1)];
+  const box = pad(bounds(corners), 0.5);
+  const gs = doc.context.obj({ Type: 'ExtGState', ca: opacity, CA: opacity });
+  const content = `q /GS0 gs ${m.map(r4).join(' ')} cm /Im0 Do Q`;
+  return { ref: formXObject(doc, box, content, { XObject: { Im0: img.ref }, ExtGState: { GS0: gs } }), box };
+}
+
+const helvetica = new WeakMap<PDFDocument, Promise<PDFFont>>();
+const helvChars = new WeakMap<PDFDocument, Set<number>>();
+
+/**
+ * A text box as a FreeText annotation: other readers show it as text, and can select, copy and edit it.
+ * The appearance draws the same lines as the app (its own line breaks and positions) in Helvetica, the
+ * built-in PDF font closest to the app's font. A line that comes out wider than in the app is narrowed
+ * to fit. Text Helvetica can't show (for example Bangla or emoji) keeps the picture appearance.
+ */
+async function buildFreeText(
+  doc: PDFDocument,
+  o: Textbox,
+  objM: Mat,
+  common: Record<string, any>,
+  opacity: number,
+  picture: () => Promise<{ ref: PDFRef; box: number[] } | null>,
+): Promise<PDFDict | null> {
+  const ctx = doc.context;
+  const color = parseColor(o.fill as string) ?? { rgb: [0, 0, 0] as [number, number, number], a: 1 };
+  const size = o.fontSize ?? 16;
+  const text = o.text ?? '';
+  if (!helvetica.has(doc)) helvetica.set(doc, doc.embedFont(StandardFonts.Helvetica));
+  const font = await helvetica.get(doc)!;
+  const t = o as any;
+  const lines: string[] = (o.textLines ?? []).map(l => String(l));
+  // pdf-lib turns characters outside Helvetica's set into '?', so check them first.
+  if (!helvChars.has(doc)) helvChars.set(doc, new Set(font.getCharacterSet()));
+  const known = helvChars.get(doc)!;
+  const fits = [...lines.join('')].every(ch => known.has(ch.codePointAt(0)!));
+  const encoded = fits ? lines.map(line => font.encodeText(line)) : null;
+
+  let ap: { ref: PDFRef; box: number[] } | null = null;
+  if (!encoded) ap = await picture();
+  else {
+    // Same layout as fabric's own drawing (Text._renderTextCommon / _renderChars), in object space (y down).
+    const w = o.width ?? 0, h = o.height ?? 0;
+    const corners: Pt[] = [apply(objM, -w / 2, -h / 2), apply(objM, w / 2, -h / 2), apply(objM, w / 2, h / 2), apply(objM, -w / 2, h / 2)];
+    const box = pad(bounds(corners), 1);
+    const left = t._getLeftOffset() as number;
+    let y = t._getTopOffset() as number;
+    let body = '';
+    for (let i = 0; i < lines.length; i++) {
+      const impl = t.getHeightOfLineImpl(i) as number;
+      const base = y + impl - impl * (t._fontSizeFraction ?? 0.222);
+      y += o.getHeightOfLine(i);
+      if (!lines[i].trim()) continue;
+      const x = left + (t._getLineLeftOffset(i) as number);
+      const want = o.getLineWidth(i);
+      const got = font.widthOfTextAtSize(lines[i], size);
+      const tz = got > want && want > 0 ? r3((100 * want) / got) : 100;
+      body += ` ${tz} Tz 1 0 0 -1 ${r3(x)} ${r3(base)} Tm ${encoded[i].toString()} Tj`;
+    }
+    const gs = ctx.obj({ Type: 'ExtGState', ca: opacity, CA: opacity });
+    const content = `q /GS0 gs ${objM.map(r4).join(' ')} cm BT /Helv ${r3(size)} Tf ${rgbOp(color, 'rg')}${body} ET Q`;
+    ap = { ref: formXObject(doc, box, content, { Font: { Helv: font.ref }, ExtGState: { GS0: gs } }), box };
+  }
+  if (!ap) return null;
+
+  // What a reader uses if it redraws the box itself (after you edit it there).
+  const scale = Math.sqrt(Math.abs(objM[0] * objM[3] - objM[1] * objM[2]));
+  const pt = r3(size * scale);
+  const hex = '#' + color.rgb.map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
+  const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const rich =
+    `<?xml version="1.0"?><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" ` +
+    `xfa:APIVersion="Acrobat:11.0.0" xfa:spec="2.0.2" style="font-size:${pt}pt;text-align:left;color:${hex};font-family:Helvetica">` +
+    text.split('\n').map(p => `<p dir="ltr">${esc(p) || '<br/>'}</p>`).join('') +
+    '</body>';
+  return ctx.obj({
+    ...common,
+    Subtype: 'FreeText',
+    Rect: ap.box.map(r3),
+    Contents: PDFHexString.fromText(text),
+    DA: PDFString.of(`/Helv ${pt} Tf ${color.rgb.map(r3).join(' ')} rg`),
+    DS: PDFString.of(`font: Helvetica ${pt}pt; text-align:left; color:${hex}`),
+    RC: PDFHexString.fromText(rich),
+    Q: 0,
+    CA: opacity,
+    BS: { Type: 'Border', W: 0 },
+    AP: { N: ap.ref },
+  });
 }
 
 function formXObject(doc: PDFDocument, box: number[], content: string, resources: Record<string, any>): PDFRef {
