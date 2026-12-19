@@ -13,6 +13,7 @@ import { EraserTool } from './tools/eraser';
 import { InkTool } from './tools/ink';
 import { SelectTool } from './tools/select';
 import { ShapeTool } from './tools/shapes';
+import { SnipTool } from './tools/snip';
 import { HandTool, TextTool } from './tools/text';
 
 export type Mat = number[];
@@ -45,6 +46,7 @@ export interface LayerHost {
   onCommit(layer: PageLayer, before: string[], after: string[]): void;
   onSelection(layer: PageLayer): void;
   onEdit(layer: PageLayer, obj: FabricObject): void;
+  onCapture(layer: PageLayer, rect: { x: number; y: number; w: number; h: number }): void;
   scrollBy(dx: number, dy: number): void;
   setTool(name: ToolName): void;
 }
@@ -93,6 +95,7 @@ export class PageLayer implements Surface {
       shape: new ShapeTool(this),
       text: new TextTool(this),
       hand: new HandTool(),
+      snip: new SnipTool(this),
     };
     this.tool = this.tools.select;
     this.wireFabric();
@@ -367,6 +370,28 @@ export class PageLayer implements Surface {
 
   setSpaceCursor(down: boolean) {
     this.canvas.setCursor(down ? 'grab' : this.tool.cursor);
+  }
+
+  capture(rect: { x: number; y: number; w: number; h: number }) {
+    this.host.onCapture(this, rect);
+  }
+
+  /** The annotations inside a box (CSS px of the layer), drawn k times larger, without the selection. */
+  renderArea(k: number, box: { left: number; top: number; width: number; height: number }): HTMLCanvasElement {
+    const active = this.canvas.getActiveObject();
+    if (active) this.canvas.discardActiveObject();
+    // The alignment guides draw on the top canvas before every render, which an export does not have.
+    const guides = !!this.guides;
+    if (guides) this.setSnapping(false);
+    try {
+      return this.canvas.toCanvasElement(k, box);
+    } finally {
+      if (guides) this.setSnapping(true);
+      if (active) {
+        this.canvas.setActiveObject(active);
+        this.canvas.requestRenderAll();
+      }
+    }
   }
 
   topContext(): CanvasRenderingContext2D {
