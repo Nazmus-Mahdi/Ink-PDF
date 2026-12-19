@@ -1,5 +1,6 @@
-// Left sidebar: page thumbnails and the document outline (bookmarks).
+// Left sidebar: page thumbnails, the document outline (bookmarks) and the notes list.
 import type { DocViewer } from '../pdf/viewer';
+import { colorName, type Note } from '../notes';
 import { clear, h, icon } from './dom';
 
 const THUMB_W = 132;
@@ -8,11 +9,15 @@ export class Sidebar {
   readonly el: HTMLElement;
   private tabs: HTMLDivElement;
   private body: HTMLDivElement;
-  private mode: 'pages' | 'outline' = 'pages';
+  private mode: 'pages' | 'outline' | 'notes' = 'pages';
   private thumbs: HTMLButtonElement[] = [];
   private io: IntersectionObserver | null = null;
   private rendered = new Set<number>();
   private gen = 0;
+  /** The notes list: all annotations of the document. */
+  notesSource: (() => Promise<Note[]>) | null = null;
+  onJumpToNote: ((n: Note) => void) | null = null;
+  onExportNotes: (() => void) | null = null;
   /** Right-click on a page thumbnail (page index, pointer position). */
   onPageMenu: ((i: number, x: number, y: number) => void) | null = null;
   /** A thumbnail was dragged: move page `from` so that it ends up at index `to` (both 0-based). */
@@ -36,7 +41,7 @@ export class Sidebar {
 
   private renderTabs() {
     clear(this.tabs);
-    const tab = (id: 'pages' | 'outline', label: string) =>
+    const tab = (id: 'pages' | 'outline' | 'notes', label: string) =>
       h('button', {
         type: 'button',
         role: 'tab',
@@ -48,7 +53,7 @@ export class Sidebar {
           this.build();
         },
       }, label);
-    this.tabs.append(tab('pages', 'Pages'), tab('outline', 'Contents'));
+    this.tabs.append(tab('pages', 'Pages'), tab('outline', 'Contents'), tab('notes', 'Notes'));
   }
 
   /** Rebuilds for the current document (call after opening). */
@@ -60,7 +65,56 @@ export class Sidebar {
     clear(this.body);
     if (!this.view.doc) return;
     if (this.mode === 'pages') this.buildPages();
+    else if (this.mode === 'notes') void this.buildNotes();
     else void this.buildOutline();
+  }
+
+  /** Shows the notes list (opens the Notes tab). */
+  showNotes() {
+    this.mode = 'notes';
+    this.renderTabs();
+    this.build();
+  }
+
+  /** Rebuilds the notes list if it is showing (after annotations change). */
+  refreshNotes() {
+    if (this.mode === 'notes' && this.el.offsetParent) this.build();
+  }
+
+  private async buildNotes() {
+    const gen = this.gen;
+    const notes = (await this.notesSource?.()) ?? [];
+    if (gen !== this.gen) return;
+    const scroll = this.body.scrollTop;
+    clear(this.body);
+    if (!notes.length) {
+      this.body.append(h('div', { class: 'side-empty' }, icon('annotate', 22), h('p', {}, 'No notes yet. Highlights, drawings and text you add show up here.')));
+      return;
+    }
+    const exportBtn = h('button', { type: 'button', class: 'btn small', title: 'Save the list as a Markdown file', onclick: () => this.onExportNotes?.() }, icon('export', 14), 'Export…');
+    const list = h('div', { class: 'notes', role: 'list' });
+    let page = -1;
+    for (const n of notes) {
+      if (n.page !== page) {
+        page = n.page;
+        list.append(h('div', { class: 'notes-page' }, `Page ${page + 1}`));
+      }
+      const color = colorName(n.color);
+      list.append(h('button', {
+        type: 'button',
+        class: 'note',
+        role: 'listitem',
+        'data-id': n.id,
+        title: `${n.label}${color ? ', ' + color : ''} on page ${n.page + 1}`,
+        onclick: () => this.onJumpToNote?.(n),
+      },
+      h('span', { class: 'note-ic', style: n.color ? ({ '--c': n.color } as any) : {} }, icon(noteIcon(n), 15)),
+      h('span', { class: 'note-body' },
+        h('span', { class: 'note-label' }, n.label),
+        n.text ? h('span', { class: 'note-text' }, n.text) : null)));
+    }
+    this.body.append(h('div', { class: 'notes-head' }, h('span', { class: 'notes-count' }, notes.length === 1 ? '1 note' : `${notes.length} notes`), exportBtn), list);
+    this.body.scrollTop = scroll;
   }
 
   private buildPages() {
@@ -258,5 +312,20 @@ export class Sidebar {
       return ul;
     };
     this.body.append(render(outline, 0));
+  }
+}
+
+function noteIcon(n: Note): string {
+  switch (n.kind) {
+    case 'ink': return 'pen';
+    case 'highlight':
+    case 'texthl': return 'highlighter';
+    case 'text': return 'text';
+    case 'equation': return 'equation';
+    case 'graph': return 'graph';
+    case 'image': return 'image';
+    case 'shape':
+      return ({ Rectangle: 'rect', Ellipse: 'ellipse', Triangle: 'triangle', Line: 'line', Arrow: 'arrow' } as Record<string, string>)[n.label] ?? 'shape';
+    default: return 'annotate';
   }
 }

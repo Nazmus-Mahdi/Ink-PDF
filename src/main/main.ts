@@ -368,6 +368,21 @@ function wireIpc() {
     saveState();
   });
 
+  ipcMain.handle('file:export-text', async (e, suggested: string, text: string) => {
+    const r = await dialog.showSaveDialog(winOf(e), {
+      title: 'Export notes',
+      defaultPath: path.isAbsolute(suggested) ? suggested : path.join(app.getPath('documents'), suggested),
+      filters: [{ name: 'Markdown', extensions: ['md'] }, { name: 'Text', extensions: ['txt'] }],
+    });
+    if (r.canceled || !r.filePath) return { ok: false };
+    try {
+      await fsp.writeFile(r.filePath, text, 'utf8');
+      return { ok: true, path: r.filePath };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
+  });
+
   ipcMain.on('win:set-dirty', (e, dirty: boolean) => {
     const i = infoOf(e);
     if (i) i.dirty = dirty;
