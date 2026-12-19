@@ -11,6 +11,8 @@ export interface Surface {
   /** Top canvas context transformed to scene coordinates; call ctx.restore() after drawing. */
   topContext(): CanvasRenderingContext2D;
   clearTop(): void;
+  /** Opens the editor for an object just made (a new sticky note). */
+  editNew?(obj: import('fabric').FabricObject): void;
 }
 
 export function isDark(color: string) {

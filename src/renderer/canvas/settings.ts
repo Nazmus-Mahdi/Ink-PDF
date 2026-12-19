@@ -12,6 +12,7 @@ export const toolSettings = {
   eraser: { mode: 'partial' as EraserMode, size: 18 },
   shape: { kind: 'rect' as ShapeKind, color: INK_COLORS[2], size: 2, fill: false, snap: true },
   text: { color: INK_COLORS[0], size: 14 },
+  comment: { color: '#ffd335' },
   select: { lasso: false, snap: true },
   customColor: '#5c2e91',
 };
