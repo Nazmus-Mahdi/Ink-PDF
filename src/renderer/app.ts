@@ -6,6 +6,7 @@ import { Annotations } from './canvas/annotations';
 import type { PageLayer } from './canvas/layer';
 import { loadToolSettings, toolSettings, saveToolSettings } from './canvas/settings';
 import type { ToolName } from './canvas/tool';
+import { ReadAloud } from './ui/readAloud';
 import { makeGraph } from './math/graph';
 import { makeEquation } from './math/latex';
 import { PDFDocument } from '@cantoo/pdf-lib';
@@ -79,6 +80,7 @@ export class App {
     drop: HTMLElement;
   };
   private findOpts = { caseSensitive: false, entireWord: false };
+  private reader: ReadAloud | null = null;
 
   async init() {
     loadToolSettings();
@@ -331,6 +333,7 @@ export class App {
   }
 
   private afterPdfOpen() {
+    this.reader?.stop();
     const doc = this.view.doc!;
     (doc.annotationStorage as any).onSetModified = () => this.setDirty(true);
     this.el.pageCount.textContent = `/ ${doc.numPages}`;
@@ -621,6 +624,18 @@ export class App {
     }
   }
 
+  /** Read aloud: the selected page text, or from the current page to the end. Again to stop. */
+  async toggleReadAloud() {
+    if (!this.doc || this.canvas) return;
+    this.reader ??= new ReadAloud(this.el.stage, this.view);
+    if (this.reader.active) return this.reader.stop();
+    const sel = window.getSelection();
+    const node = sel && !sel.isCollapsed ? sel.anchorNode : null;
+    const inPage = !!(node && (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest('.textLayer'));
+    const text = inPage ? sel!.toString().trim() : '';
+    await this.reader.start(text ? { text } : { page: this.view.page });
+  }
+
   async print() {
     if (!this.doc) return;
     toast('Preparing to print…', 1500);
@@ -824,6 +839,7 @@ export class App {
         { label: 'Rotate counterclockwise', icon: 'rotateLeft', disabled: !has, action: () => this.view.rotate(-90) },
       ]),
       { label: 'Full screen', icon: 'fullscreen', hint: 'F11', action: () => this.toggleFullScreen() },
+      { label: 'Read aloud', icon: 'readAloud', hint: 'Ctrl+Shift+U', disabled: !has || !!this.canvas, action: () => void this.toggleReadAloud() },
       { label: 'Show in folder', icon: 'folderOpen', disabled: !has || !this.doc?.path, action: () => void api.showInFolder(this.doc!.path) },
       { separator: true },
       { label: 'Theme', icon: 'theme', action: () => this.themeMenu() },
@@ -867,7 +883,7 @@ export class App {
   private showShortcuts() {
     const groups: [string, [string, string][]][] = [
       ['Reading', [
-        ['Ctrl+O', 'Open'], ['Ctrl+Shift+N', 'New PDF (pages or infinite canvas)'], ['Ctrl+S', 'Save'], ['Ctrl+Shift+S', 'Save a copy'], ['Ctrl+P', 'Print'],
+        ['Ctrl+O', 'Open'], ['Ctrl+Shift+N', 'New PDF (pages or infinite canvas)'], ['Ctrl+Shift+U', 'Read aloud (the selection, or from this page)'], ['Ctrl+S', 'Save'], ['Ctrl+Shift+S', 'Save a copy'], ['Ctrl+P', 'Print'],
         ['Ctrl+F · F3', 'Find · next match'], ['Ctrl + wheel · Ctrl+= / −', 'Zoom'], ['Ctrl+0', 'Fit to width'],
         ['Page Up / Down · Home / End', 'Move through pages'], ['Ctrl+G', 'Go to page'],
       ]],
@@ -1022,6 +1038,7 @@ export class App {
     if (ctrl && e.shiftKey && k === 's') return run(() => void this.saveAs());
     if (ctrl && k === 's') return run(() => void this.save());
     if (ctrl && k === 'p') return run(() => void this.print());
+    if (ctrl && e.shiftKey && k === 'u' && !this.canvas) return run(() => void this.toggleReadAloud());
     if (ctrl && k === 'f' && !this.canvas) return run(() => this.openFind());
     if (e.key === 'F3' && !this.canvas) return run(() => (this.el.findbar.hidden ? this.openFind() : this.runFind(true, e.shiftKey)));
     if (ctrl && (k === '=' || k === '+')) return run(() => this.zoomBy(1));
@@ -1038,6 +1055,7 @@ export class App {
     if (k === 'escape') {
       closeMenu();
       if (!this.el.findbar.hidden) return run(() => this.closeFind());
+      if (this.reader?.active) return run(() => this.reader!.stop());
       if (this.ann.annotating) {
         if (this.ann.selection.length) return run(() => this.ann.deselectAll());
         return run(() => this.setAnnotating(false));

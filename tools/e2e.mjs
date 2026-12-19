@@ -317,6 +317,121 @@ await win.waitForTimeout(300);
 await win.screenshot({ path: path.join(out, '08-dark.png') });
 await app.close();
 
+// ---------------------------------------------------------------- read aloud
+// The real speech engine is Windows' own (through Chromium). This test puts a stand-in engine in
+// its place, so it runs the same everywhere and nothing is said out loud: it checks what the app
+// asks the engine to say, with which voice and speed, and when.
+{
+  const file = path.join(work, 'read.pdf');
+  fs.copyFileSync(path.join(root, 'test-fixtures', 'five-pages.pdf'), file);
+  const r = await launch(file);
+  await r.win.evaluate(() => {
+    const voices = [
+      { name: 'Microsoft David - English (United States)', lang: 'en-US', default: true, localService: true, voiceURI: 'david' },
+      { name: 'Microsoft Zira - English (United States)', lang: 'en-US', default: false, localService: true, voiceURI: 'zira' },
+    ];
+    const log = (window.__spoken = []);
+    const engine = {
+      speaking: false, paused: false, cur: null, done: null, timer: 0,
+      getVoices: () => voices,
+      addEventListener() {},
+      speak(u) {
+        this.cur = u;
+        this.speaking = true;
+        log.push({ text: u.text, rate: u.rate, voice: u.voice?.name ?? null, page: window.__app.view.page });
+        this.timer = setTimeout(() => {
+          if (this.cur !== u) return;
+          if (this.paused) { this.done = u; return; }
+          this.cur = null; this.speaking = false; u.onend?.({});
+        }, 150);
+      },
+      cancel() { const u = this.cur; this.cur = null; this.done = null; this.speaking = false; clearTimeout(this.timer); u?.onerror?.({ error: 'interrupted' }); },
+      pause() { this.paused = true; },
+      resume() { this.paused = false; const u = this.done; if (u) { this.done = null; this.cur = null; this.speaking = false; u.onend?.({}); } },
+    };
+    class Utterance { constructor(t) { this.text = t; this.rate = 1; this.voice = null; this.lang = ''; } }
+    Object.defineProperty(window, 'speechSynthesis', { value: engine, configurable: true });
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: Utterance, configurable: true });
+  });
+  const spoken = () => r.win.evaluate(() => window.__spoken.slice());
+  const reset = () => r.win.evaluate(() => { window.__spoken.length = 0; });
+  const ended = () => r.win.waitForFunction(() => document.querySelector('.readbar')?.hidden, null, { timeout: 15000 });
+
+  await r.win.keyboard.press('Control+Shift+u');
+  await r.win.waitForTimeout(80);
+  const bar = await r.win.evaluate(() => ({ shown: !document.querySelector('.readbar').hidden, status: document.querySelector('.read-status').textContent, voice: document.querySelector('.readbar select[aria-label="Voice"]').selectedOptions[0]?.textContent }));
+  await r.win.screenshot({ path: path.join(out, '25-read-aloud.png') });
+  await ended();
+  const all = await spoken();
+  check('Ctrl+Shift+U reads the document from the current page, page by page, keeping the page in view',
+    bar.shown && bar.status === 'Page 1 of 5' && bar.voice === 'David' && all.length === 5 && all.every((s, i) => s.text.startsWith(`Fixture page ${i + 1} Selectable text`) && s.page === i + 1 && s.rate === 1 && s.voice.startsWith('Microsoft David')),
+    JSON.stringify({ bar, all: all.map(s => [s.text.slice(0, 16), s.page, s.voice?.slice(10, 15)]) }));
+
+  // Pause and resume
+  await reset();
+  await r.win.evaluate(() => { window.__app.view.page = 1; });
+  await r.win.keyboard.press('Control+Shift+u');
+  await r.win.waitForTimeout(60);
+  await r.win.locator('.readbar button[aria-label="Pause"]').click();
+  const n1 = (await spoken()).length;
+  await r.win.waitForTimeout(700);
+  const n2 = (await spoken()).length;
+  const resumeShown = await r.win.locator('.readbar button[aria-label="Resume"]').isVisible();
+  await r.win.locator('.readbar button[aria-label="Resume"]').click();
+  await ended();
+  check('pause stops the reading and resume goes on to the end', n1 === n2 && resumeShown && (await spoken()).length === 5, `${n1} → ${n2} while paused, ${(await spoken()).length} in all`);
+
+  // Voice and speed change while reading: the current part is said again with the new settings.
+  await reset();
+  await r.win.evaluate(() => { window.__app.view.page = 2; });
+  await r.win.waitForTimeout(300);
+  await r.win.keyboard.press('Control+Shift+u');
+  await r.win.waitForTimeout(60);
+  await r.win.locator('.readbar select[aria-label="Voice"]').selectOption({ label: 'Zira' });
+  await r.win.locator('.readbar select[aria-label="Speed"]').selectOption('1.5');
+  await ended();
+  const changed = await spoken();
+  const last = changed.at(-1);
+  check('changing voice and speed applies at once and is remembered', changed[0].text.startsWith('Fixture page 2') && last.text.startsWith('Fixture page 5') && last.voice.startsWith('Microsoft Zira') && last.rate === 1.5
+    && changed.filter(s => s.text.startsWith('Fixture page 2')).length >= 2 && (await r.win.evaluate(() => localStorage.getItem('ink.rate'))) === '1.5',
+    JSON.stringify(changed.map(s => [s.text.slice(0, 14), s.voice?.slice(10, 14), s.rate])));
+
+  // Esc stops
+  await reset();
+  await r.win.evaluate(() => { window.__app.view.page = 1; });
+  await r.win.keyboard.press('Control+Shift+u');
+  await r.win.waitForTimeout(200);
+  await r.win.keyboard.press('Escape');
+  const atStop = (await spoken()).length;
+  await r.win.waitForTimeout(600);
+  check('Esc stops reading', (await r.win.locator('.readbar').isHidden()) && (await spoken()).length === atStop && atStop < 5, `${atStop} parts before Esc`);
+
+  // Selected text: only the selection is read.
+  await reset();
+  await r.win.evaluate(() => { window.__app.view.page = 1; });
+  await r.win.waitForTimeout(400);
+  const line = await r.win.locator('.page[data-page-number="1"] .textLayer span:not(:empty)').nth(1).boundingBox();
+  await r.win.mouse.move(line.x + 1, line.y + line.height / 2);
+  await r.win.mouse.down();
+  await r.win.mouse.move(line.x + line.width - 1, line.y + line.height / 2, { steps: 8 });
+  await r.win.mouse.up();
+  await r.win.locator('.more, [aria-label="More options"]').first().click();
+  await r.win.locator('.menu .item', { hasText: 'Read aloud' }).click();
+  await ended();
+  const selRead = await spoken();
+  check('with text selected, Read aloud reads just the selection', selRead.length === 1 && selRead[0].text === 'Selectable text line for the export check: alpha beta gamma.', JSON.stringify(selRead.map(s => s.text)));
+
+  // Long text is said in short parts, at sentence ends, with nothing lost.
+  const chunks = await r.win.evaluate(() => {
+    const long = Array.from({ length: 30 }, (_, i) => `Sentence number ${i + 1} says something about rivers, rain and floods.`).join(' ') + ' ' + 'word '.repeat(120);
+    const parts = window.__inkTest.chunkText(long);
+    return { parts: parts.length, max: Math.max(...parts.map(p => p.length)), same: parts.join(' ').replace(/\s+/g, ' ') === long.replace(/\s+/g, ' ').trim(), endsAtSentence: parts.slice(0, 3).every(p => p.endsWith('.')) };
+  });
+  check('long text is read in short parts at sentence ends, with nothing lost', chunks.parts > 5 && chunks.max <= 220 && chunks.same && chunks.endsAtSentence, JSON.stringify(chunks));
+  check('reading aloud does not change the document', !(await r.win.locator('.docstate.on').count()) && r.errors.length === 0, r.errors.slice(0, 2).join(' | '));
+  await r.app.close();
+}
+
 // ---------------------------------------------------------------- inspect the saved file
 const saved = await PDFDocument.load(fs.readFileSync(five));
 const perPage = saved.getPages().map(p => {

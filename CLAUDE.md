@@ -28,6 +28,7 @@ Windows PDF reader (Electron) with annotation tools in a hover rail. See README.
 - Scene units are PDF points in `page.getViewport({scale:1})` space. Layer transform = `viewport.transform × invert(base)`; this covers zoom, /Rotate and crop box.
 - Saved annotations carry `/InkPDF true`; editable source JSON is in catalog `/InkPDFData`. On open, `readInk` strips both and restores objects as editable. Saving again must not duplicate (tested).
 - Saves use `useObjectStreams:false` so `/InkPDFData` stays byte-searchable.
+- Read aloud (`ui/readAloud.ts`) uses `window.speechSynthesis` (Windows voices through Chromium; nothing installed) in parts of ≤220 characters. Linux test runs have no voices: `tools/e2e.mjs` swaps in a stand-in engine, so real speech is only checked by hand on Windows.
 - Text/equation/graph/image become `/Stamp` with a 600 dpi PNG appearance (`RASTER` in `pdfio.ts`); bitmaps are not upsampled; 36 MP cap.
 - pdf.js removes unknown children of a page div on reset; a MutationObserver re-attaches layers. Don't remove it.
 - Reading mode: `.ink-layer` has `pointer-events:none` so text selection and links work.

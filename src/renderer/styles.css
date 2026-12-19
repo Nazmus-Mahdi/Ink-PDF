@@ -331,6 +331,22 @@ input.swatch.custom::-webkit-color-swatch { border: 0; opacity: 0; }
 .chip:hover { background: var(--layer); }
 .chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 
+/* ---- read aloud bar */
+.readbar {
+  position: absolute; z-index: 31; top: 12px; left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: row; align-items: center; gap: 4px;
+  height: 44px; padding: 0 10px; border-radius: var(--r-l);
+  background: var(--acrylic);
+  -webkit-backdrop-filter: blur(28px) saturate(1.5);
+  backdrop-filter: blur(28px) saturate(1.5);
+  border: 1px solid var(--acrylic-stroke);
+  box-shadow: var(--shadow-2);
+  animation: drop-in 0.2s var(--ease);
+}
+.readbar > svg { color: var(--accent); margin-right: 2px; }
+.readbar select { max-width: 150px; }
+.read-status { min-width: 84px; padding: 0 4px; color: var(--text-2); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
 /* ---- selection bar */
 .selbar {
   position: absolute; z-index: 29; left: 0; top: 0;

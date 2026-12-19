@@ -33,6 +33,7 @@ PDFs you open in Edge from the web are not affected.
 | Find text | Ctrl+F, then Enter / Shift+Enter or F3 |
 | Zoom | Ctrl+wheel, Ctrl+= / Ctrl+-, Ctrl+0 to reset, or the zoom menu |
 | Fit page / fit width | The ↕ / ↔ button (it shows what it will do next) |
+| Read aloud | Ctrl+Shift+U or More → Read aloud. It reads from the current page to the end, or just the selected text, with the voices built into Windows. The bar at the top has Pause, Stop (or Esc), the voice and the speed, and they are remembered |
 | Rotate the page | The rotate button, or the More menu |
 | Full screen | F11, or More → Full screen |
 | Go to page | Ctrl+G, or type in the page box |
