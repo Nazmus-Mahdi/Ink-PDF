@@ -15,12 +15,12 @@ import { CELL, displayedSize, drawTemplate, insertPage, makePagesPdf, setUserUni
 import { insertPageDialog, newDocDialog } from './ui/pageDialogs';
 import { pdfjsLib } from './pdf/pdfjs';
 import { DocViewer } from './pdf/viewer';
+import { TabBar } from './ui/tabbar';
 import { clear, h, icon } from './ui/dom';
 import { equationDialog, graphDialog } from './ui/mathDialogs';
 import { closeMenu, showDialog, showMenu, toast, type MenuItem } from './ui/overlay';
 import { Rail } from './ui/rail';
 import { Sidebar } from './ui/sidebar';
-import { TabBar } from './ui/tabbar';
 
 declare global {
   interface Window {
@@ -444,6 +444,8 @@ export class App {
     if (this.closingWindow) return;
     this.closingWindow = true;
     try {
+      // A save or page change may still be running: let it finish first.
+      for (let n = 0; this.busy && n < 600; n++) await new Promise(r => setTimeout(r, 100));
       for (const t of [...this.tabs]) if (!(await this.confirmClose(t))) return;
       api.closeNow();
     } finally {
