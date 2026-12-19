@@ -7,6 +7,7 @@ import type { PageLayer } from './canvas/layer';
 import { loadToolSettings, toolSettings, saveToolSettings } from './canvas/settings';
 import type { ToolName } from './canvas/tool';
 import { makeGraph } from './math/graph';
+import { Presenter } from './ui/present';
 import { makeEquation } from './math/latex';
 import { PDFDocument } from '@cantoo/pdf-lib';
 import { CanvasView, type CanvasBg } from './canvas/canvasView';
@@ -1307,6 +1308,19 @@ export class App {
     void api.toggleFullScreen();
   }
 
+  /** Presenting (F5): one page at a time, full screen. Made on first use. */
+  private pres: Presenter | null = null;
+  private get presenter() {
+    return (this.pres ??= new Presenter({
+      view: () => this.view,
+      ann: () => this.ann,
+      root: this.root,
+      stage: this.el.stage,
+      toggleFullScreen: () => api.toggleFullScreen(),
+      stopAnnotating: () => this.setAnnotating(false),
+    }));
+  }
+
   private zoomMenu() {
     if (this.canvas) {
       const cv = this.canvas;
@@ -1354,6 +1368,7 @@ export class App {
         { label: 'Export notes…', icon: 'export', disabled: !has, action: () => void this.exportNotes() },
       ]),
       { label: 'Full screen', icon: 'fullscreen', hint: 'F11', action: () => this.toggleFullScreen() },
+      { label: 'Present', icon: 'present', hint: 'F5', disabled: !has || !!this.canvas, action: () => void this.presenter.start() },
       { label: 'Show in folder', icon: 'folderOpen', disabled: !has || !this.doc?.path, action: () => void api.showInFolder(this.doc!.path) },
       { separator: true },
       { label: 'Theme', icon: 'theme', action: () => this.themeMenu() },
@@ -1420,6 +1435,7 @@ export class App {
 
   private showShortcuts() {
     const groups: [string, [string, string][]][] = [
+      ['Presenting', [['F5', 'Present: one page at a time, full screen'], ['← → · Space · click', 'Previous · next page'], ['B · W', 'Black or white screen'], ['Esc', 'Stop presenting']]],
       ['Reading', [
         ['Ctrl+O', 'Open'], ['Ctrl+Shift+N', 'New PDF (pages or infinite canvas)'], ['Ctrl+S', 'Save'], ['Ctrl+Shift+S', 'Save a copy'], ['Ctrl+P', 'Print'],
         ['Ctrl+F · F3', 'Find · next match'], ['Ctrl + wheel · Ctrl+= / −', 'Zoom'], ['Ctrl+0', 'Fit to width'],
@@ -1572,6 +1588,7 @@ export class App {
     if (ctrl && k === 'n') return run(() => api.newWindow());
     if (e.key === 'F1') return run(() => this.showShortcuts());
     if (e.key === 'F11') return run(() => this.toggleFullScreen());
+    if (e.key === 'F5' && this.doc && !this.canvas) return run(() => void this.presenter.start());
     if (!this.doc) return;
     if (ctrl && e.key === 'Tab') return run(() => this.cycleTab(e.shiftKey ? -1 : 1));
     if (ctrl && (k === 'w' || e.key === 'F4')) return run(() => void this.closeTab());

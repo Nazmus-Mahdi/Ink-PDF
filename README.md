@@ -39,6 +39,7 @@ PDFs you open in Edge from the web are not affected.
 | Rotate the page | The rotate button, or the More menu |
 | Full screen | F11, or More → Full screen |
 | Dark pages | More → Page colour → **Dark pages** shows white paper as dark grey and black text as light, on screen only. Colours keep their hue. **Dark with a dark theme** does this only while the app theme is dark. Saved files and printing are not changed |
+| Present | F5, or More → Present. Full screen, one whole page at a time on black. ← → / Page Up / Page Down / Space, the mouse wheel or a click move between pages; Home / End jump to the first / last page; B or W blanks the screen to black or white. P, H and E still draw on the page (Esc stops drawing). Esc or F5 stops and puts the view back |
 | Go to page | Ctrl+G, or type in the page box |
 | Pages and contents | The sidebar button at the top left |
 | Notes list | More → Notes list, or the **Notes** tab in the sidebar. It lists every annotation by page, with its type, colour and text (highlights show the words they cover). Click one to jump to it. **Export…** (also in the More menu) saves the list as a Markdown file |
